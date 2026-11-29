@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react'
-import { ArrowDown, ArrowUp, Box, Cylinder, Download, Layers, Plus, RotateCcw, Square, Trash2, CircleDot } from 'lucide-react'
+import { ArrowDown, ArrowUp, Box, Cylinder, Download, Layers, Plus, RotateCcw, Square, Squircle, Trash2, CircleDot } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { describeStep, featureLabels, holeCentres, newFeatureStep, nextFeatureId, validateFeatures } from './feature-spec'
+import { describeStep, edgeSelections, featureLabels, holeCentres, modifierTypes, newFeatureStep, nextFeatureId, validateFeatures } from './feature-spec'
 
 const addable = [
   { type: 'box', icon: Box },
   { type: 'cylinder', icon: Cylinder },
   { type: 'extrude', icon: Square },
   { type: 'hole', icon: CircleDot },
+  { type: 'edge', icon: Squircle },
 ]
+const isModifier = (step) => modifierTypes.includes(step?.type)
 const opLabels = { new: 'New body', fuse: 'Add (fuse)', cut: 'Subtract (cut)', intersect: 'Keep overlap (intersect)' }
 
 const clone = (value) => JSON.parse(JSON.stringify(value))
@@ -61,7 +63,7 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
   }
 
   // The first body is a new body and every later body combines with the part.
-  const normalise = (list) => list.map((item, at) => item.type === 'hole' ? item : at === 0 ? { ...item, op: 'new' } : item.op === 'new' ? { ...item, op: 'fuse' } : item)
+  const normalise = (list) => list.map((item, at) => isModifier(item) ? item : at === 0 ? { ...item, op: 'new' } : item.op === 'new' ? { ...item, op: 'fuse' } : item)
 
   function move(offset) {
     const to = index + offset
@@ -74,10 +76,10 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
     commit(normalise(steps.filter((_, at) => at !== index)), 'step deletion', Math.max(0, index - 1))
   }
 
-  // A hole can never be first: it needs a body to cut.
-  const canMoveUp = index > 0 && !(index === 1 && step?.type === 'hole')
-  const canMoveDown = index < steps.length - 1 && !(index === 0 && steps[1]?.type === 'hole')
-  const canRemove = steps.length > 1 && !(index === 0 && steps[1]?.type === 'hole')
+  // A hole or edge finish can never be first: it needs a body to work on.
+  const canMoveUp = index > 0 && !(index === 1 && isModifier(step))
+  const canMoveDown = index < steps.length - 1 && !(index === 0 && isModifier(steps[1]))
+  const canRemove = steps.length > 1 && !(index === 0 && isModifier(steps[1]))
 
   // A number field bound to a path in the draft. Blank or partial input stays as typed.
   function number(label, path, { min, step: increment = 'any', hint } = {}) {
@@ -104,6 +106,13 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
 
   function fields() {
     if (!draft) return null
+    if (draft.type === 'edge') {
+      return <>
+        {choice('Finish', ['kind'], { fillet: 'Round (fillet)', chamfer: 'Bevel (chamfer)' })}
+        {number(draft.kind === 'fillet' ? 'Radius' : 'Chamfer size', ['distance'], { min: 0.1 })}
+        {choice('Edges', ['edges'], edgeSelections)}
+      </>
+    }
     if (draft.type === 'hole') {
       const pattern = draft.pattern
       return <>
@@ -176,7 +185,7 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
           {steps.map((item, at) => (
             <li key={item.id} className={(at === index ? 'current ' : '') + (at === failing ? 'failing' : '')}>
               <button className="pose-seek" onClick={() => setSelected(at)} aria-current={at === index}>
-                <strong>{at + 1}. {featureLabels[item.type]}{item.type !== 'hole' && at > 0 && item.op !== 'fuse' ? ' · ' + item.op : ''}</strong>
+                <strong>{at + 1}. {featureLabels[item.type]}{!isModifier(item) && at > 0 && item.op !== 'fuse' ? ' · ' + item.op : ''}</strong>
                 <span>{describeStep(item)}</span>
               </button>
             </li>
@@ -199,6 +208,7 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
         }}>
           <h3 className="feature-editor-title">Step {index + 1}: {featureLabels[step.type]} <small>{step.id}</small></h3>
           <div className="cad-dimensions">{fields()}</div>
+          {step.type === 'edge' && <p className="mode-copy">Top and bottom edges lie in the highest and lowest flat faces of the part so far.</p>}
           {step.type === 'hole' && <p className="mode-copy">Cuts {holeCentres(step).length === 1 ? 'one hole' : holeCentres(step).length + ' holes'} down from the top of the part so far.</p>}
           {(draftProblem || error) && <p className="cad-error" role="alert">{draftProblem?.message ?? error}</p>}
           <div className="cad-buttons">

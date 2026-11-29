@@ -194,6 +194,22 @@ function cutHoles(solid, step) {
   return solid
 }
 
+// Rounds or bevels the chosen edges. The kernel refuses sizes that do not fit, which is reported as such.
+function finishFeatureEdges(solid, step) {
+  const [[, , bottom], [, , top]] = solid.boundingBox.bounds
+  const filter = step.edges === 'top' ? (edge) => edge.inPlane('XY', top)
+    : step.edges === 'bottom' ? (edge) => edge.inPlane('XY', bottom)
+      : step.edges === 'vertical' ? (edge) => edge.inDirection('Z') : undefined
+  let next
+  try {
+    next = step.kind === 'fillet' ? solid.fillet(step.distance, filter) : solid.chamfer(step.distance, filter)
+  } catch {
+    throw new Error('A ' + (step.kind === 'fillet' ? 'rounding' : 'chamfer') + ' of ' + step.distance + ' mm does not fit these edges. Try a smaller size or other edges.')
+  }
+  solid.delete()
+  return next
+}
+
 // How many separate solids the part is now: 0 means nothing is left, more than 1 means it fell apart.
 function pieces(solid) {
   const solids = solid.solids
@@ -211,7 +227,7 @@ export async function runFeature(action, spec) {
     for (const [index, step] of spec.steps.entries()) {
       const name = 'Step ' + (index + 1) + ' (' + featureLabels[step.type] + ')'
       try {
-        solid = step.type === 'hole' ? cutHoles(solid, step) : step.op === 'new' ? featureBody(step) : combine(solid, featureBody(step), step.op)
+        solid = step.type === 'hole' ? cutHoles(solid, step) : step.type === 'edge' ? finishFeatureEdges(solid, step) : step.op === 'new' ? featureBody(step) : combine(solid, featureBody(step), step.op)
       } catch (cause) {
         throw new Error(name + ' could not be built. ' + (cause?.message ?? String(cause)))
       }

@@ -11,12 +11,20 @@
 // A hole step cuts down from the top of the part so far:
 //   hole      { diameter, depth, at: [x, y], pattern }       depth null cuts through; pattern is
 //             { kind: 'single' } | { kind: 'circle', count, diameter } | { kind: 'grid', count: [nx, ny], spacing: [dx, dy] }
+// An edge step rounds or bevels edges of the part so far:
+//   edge      { kind: 'fillet' | 'chamfer', distance, edges }  distance is the fillet radius or the
+//             chamfer size; edges picks 'all', 'top' or 'bottom' (in the highest or lowest XY plane)
+//             or 'vertical' (parallel to Z)
 // Every step has a stable id (s1, s2, ...) and a type.
 
-export const featureTypes = ['box', 'cylinder', 'extrude', 'hole']
+export const featureTypes = ['box', 'cylinder', 'extrude', 'hole', 'edge']
+export const edgeSelections = { all: 'All edges', top: 'Top edges', bottom: 'Bottom edges', vertical: 'Vertical edges' }
+const edgeLimit = [0.1, 100]
 export const featureOps = ['new', 'fuse', 'cut', 'intersect']
 export const featureLimits = { steps: 40, size: [0.1, 2000], position: 2000, points: 200, holes: 200 }
-export const featureLabels = { box: 'Box', cylinder: 'Cylinder', extrude: 'Extrude', hole: 'Hole' }
+export const featureLabels = { box: 'Box', cylinder: 'Cylinder', extrude: 'Extrude', hole: 'Hole', edge: 'Edges' }
+// Steps that change an existing part rather than adding a body.
+export const modifierTypes = ['hole', 'edge']
 
 export const featureDefaults = {
   steps: [
@@ -32,6 +40,7 @@ export function newFeatureStep(type, id) {
   if (type === 'box') return { id, type, op: 'fuse', size: [20, 20, 10], at: [0, 0, 10] }
   if (type === 'cylinder') return { id, type, op: 'fuse', diameter: 20, height: 10, at: [0, 0, 10], axis: 'z' }
   if (type === 'extrude') return { id, type, op: 'fuse', profile: { shape: 'rect', width: 60, height: 8 }, distance: 6, at: [0, 0, 10] }
+  if (type === 'edge') return { id, type, kind: 'fillet', distance: 1, edges: 'top' }
   return { id, type: 'hole', diameter: 6, depth: null, at: [0, 0], pattern: { kind: 'single' } }
 }
 
@@ -68,7 +77,13 @@ export function holeCentres({ at, pattern }) {
 // Why one step is not valid, or null. index is its place in the list.
 function stepProblem(step, index) {
   if (!step || typeof step !== 'object' || !/^s\d{1,6}$/.test(step.id ?? '')) return 'needs an id such as s1.'
-  if (!featureTypes.includes(step.type)) return 'type must be box, cylinder, extrude or hole.'
+  if (!featureTypes.includes(step.type)) return 'type must be box, cylinder, extrude, hole or edge.'
+  if (step.type === 'edge') {
+    if (index === 0) return 'an edge finish needs a body before it.'
+    if (!['fillet', 'chamfer'].includes(step.kind)) return 'kind must be fillet or chamfer.'
+    if (!finite(step.distance) || step.distance < edgeLimit[0] || step.distance > edgeLimit[1]) return 'distance must be between ' + edgeLimit[0] + ' and ' + edgeLimit[1] + ' mm.'
+    return step.edges in edgeSelections ? null : 'edges must be all, top, bottom or vertical.'
+  }
   if (step.type === 'hole') {
     if (index === 0) return 'a hole needs a body before it.'
     if (!size(step.diameter)) return 'diameter must be between 0.1 and 2000 mm.'
@@ -134,6 +149,7 @@ export function describeStep(step) {
     const shape = profile.shape === 'rect' ? mm(profile.width) + ' × ' + mm(profile.height) : profile.shape === 'circle' ? 'Ø' + mm(profile.diameter) : profile.points.length + '-point outline'
     return shape + ', ' + mm(step.distance) + ' mm'
   }
+  if (step.type === 'edge') return (step.kind === 'fillet' ? 'R' + mm(step.distance) + ' round' : mm(step.distance) + ' mm chamfer') + ', ' + edgeSelections[step.edges].toLowerCase()
   const holes = holeCentres(step).length
   return (holes > 1 ? holes + ' × ' : '') + 'Ø' + mm(step.diameter) + ' ' + (step.depth === null ? 'through' : mm(step.depth) + ' deep')
 }

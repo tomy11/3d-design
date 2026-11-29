@@ -7,7 +7,7 @@ const withStep = (step) => ({ steps: [box, { id: 's2', ...step }] })
 
 test('the default part and every new step type are valid', () => {
   assert.equal(validateFeatures(featureDefaults), null)
-  for (const type of ['box', 'cylinder', 'extrude', 'hole']) {
+  for (const type of ['box', 'cylinder', 'extrude', 'hole', 'edge']) {
     assert.equal(validateFeatures({ steps: [...featureDefaults.steps, newFeatureStep(type, 's9')] }), null, type)
   }
 })
@@ -45,4 +45,15 @@ test('describeStep and nextFeatureId', () => {
   assert.equal(describeStep({ type: 'cylinder', diameter: 8, height: 20, axis: 'x' }), 'Ø8 × 20 mm, X axis')
   assert.equal(nextFeatureId(featureDefaults.steps), 's5')
   assert.equal(nextFeatureId([{ id: 's12' }, { id: 's3' }]), 's13')
+})
+
+test('edge steps need a body first, a kind, a size and an edge selection', () => {
+  const edge = { type: 'edge', kind: 'chamfer', distance: 1.5, edges: 'vertical' }
+  assert.equal(validateFeatures(withStep(edge)), null)
+  assert.match(validateFeatures({ steps: [{ id: 's1', ...edge }] }).message, /needs a body/)
+  assert.match(validateFeatures(withStep({ ...edge, kind: 'bevel' })).message, /kind/)
+  assert.match(validateFeatures(withStep({ ...edge, distance: 0 })).message, /distance/)
+  assert.match(validateFeatures(withStep({ ...edge, edges: 'left' })).message, /edges must be/)
+  assert.equal(describeStep({ ...edge, kind: 'fillet', distance: 2, edges: 'top' }), 'R2 round, top edges')
+  assert.equal(describeStep(edge), '1.5 mm chamfer, vertical edges')
 })
