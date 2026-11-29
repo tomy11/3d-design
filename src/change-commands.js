@@ -1,6 +1,7 @@
 import { adapterFields, validateAdapter } from './adapter-spec.js'
 import { boundingSize } from './part-commands.js'
 import { CommandError } from './robot-commands.js'
+import { describeStep, validateFeatures } from './feature-spec.js'
 
 // Preview a batch of edits before applying them. preview_changes checks the whole batch, builds
 // what needs building in a job and shows the result without changing the project; apply_changes
@@ -13,13 +14,14 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 // Works out what a batch of changes does, step by step, from the project state. Throws a
 // CommandError naming the first change that cannot be applied; changes nothing itself.
-// state: { workspace, frame, pose, overrides, taught, adapter }.
+// state: { workspace, frame, pose, overrides, taught, adapter, features }.
 export function planChanges(changes, state, { joints, teachEnd }) {
   const names = joints.map(({ joint }) => joint)
   if (!Array.isArray(changes) || !changes.length || changes.length > 50) {
     throw new CommandError('INVALID_CHANGES', 'changes must be a list of 1 to 50 changes.')
   }
   let adapter = state.adapter
+  let features = state.features
   let taught = state.taught
   let pose = [...state.pose]
   let view = { workspace: state.workspace, frame: state.frame, overrides: state.overrides }
@@ -39,6 +41,12 @@ export function planChanges(changes, state, { joints, teachEnd }) {
       if (invalid) throw bad('INVALID_DIMENSIONS', invalid)
       adapter = next
       summary.push('adapter ' + Object.entries(patch).map(([key, value]) => key + ' ' + value).join(', '))
+    } else if (type === 'part_steps') {
+      const next = { steps: change.steps }
+      const problem = validateFeatures(next)
+      if (problem) throw bad('INVALID_STEPS', problem.message)
+      features = next
+      summary.push('part steps (' + next.steps.length + ')')
     } else if (type === 'joint_angles') {
       const angles = change.angles
       if (!angles || typeof angles !== 'object' || Array.isArray(angles) || !Object.keys(angles).length) {
@@ -64,13 +72,14 @@ export function planChanges(changes, state, { joints, teachEnd }) {
       robot = true
       summary.push('pose saved at frame ' + at)
     } else {
-      throw bad('INVALID_CHANGES', 'type must be adapter_dimensions, joint_angles or save_pose.')
+      throw bad('INVALID_CHANGES', 'type must be adapter_dimensions, part_steps, joint_angles or save_pose.')
     }
   })
 
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
   return {
     adapter: same(adapter, state.adapter) ? null : { before: state.adapter, after: adapter },
+    features: same(features, state.features) ? null : { before: state.features, after: features },
     taught: same(taught, state.taught) ? null : { before: state.taught, after: taught },
     view: robot ? view : null,
     pose,
@@ -79,8 +88,8 @@ export function planChanges(changes, state, { joints, teachEnd }) {
 }
 
 // read() returns { revision, workspace, frame, pose, overrides, taught, adapter, busy }.
-// effects: { buildAdapter(dimensions) -> mesh, show(preview), clear(), commit(preview) -> label,
-//   play(keys), tcpAt(angles) }. Previews are { id, revision, plan, mesh }.
+// effects: { buildAdapter(dimensions) -> mesh, buildFeatures(spec) -> mesh, show(preview), clear(),
+//   commit(preview) -> label, play(keys), tcpAt(angles) }. Previews are { id, revision, plan, mesh, featureMesh }.
 export function createChangeCommands({ joints, teachEnd, fps, read, effects, wait = 20000 }) {
   const names = joints.map(({ joint }) => joint)
   const jobs = new Map()
@@ -109,6 +118,10 @@ export function createChangeCommands({ joints, teachEnd, fps, read, effects, wai
     if (job.plan.adapter) {
       body.adapter = { dimensions: job.plan.adapter.after }
       if (job.mesh) body.adapter.size_mm = boundingSize(job.mesh.positions)
+    }
+    if (job.plan.features) {
+      body.part = { steps: job.plan.features.after.steps.map((step, index) => ({ index: index + 1, id: step.id, type: step.type, summary: describeStep(step) })) }
+      if (job.featureMesh) body.part.size_mm = boundingSize(job.featureMesh.positions)
     }
     if (job.plan.view) {
       const tcp = effects.tcpAt(job.plan.pose)
@@ -148,7 +161,7 @@ export function createChangeCommands({ joints, teachEnd, fps, read, effects, wai
       throw error
     }
     for (const job of jobs.values()) if (job.status === 'running' || job.status === 'ready') job.status = 'replaced'
-    const job = { id: 'preview-' + ++count, revision: state.revision, plan, status: 'running', mesh: null }
+    const job = { id: 'preview-' + ++count, revision: state.revision, plan, status: 'running', mesh: null, featureMesh: null }
     jobs.set(job.id, job)
     if (jobs.size > keep) jobs.delete(jobs.keys().next().value)
     job.done = (async () => {
@@ -156,6 +169,12 @@ export function createChangeCommands({ joints, teachEnd, fps, read, effects, wai
         if (plan.adapter) job.mesh = await effects.buildAdapter(plan.adapter.after)
       } catch (cause) {
         if (job.status === 'running') Object.assign(job, { status: 'failed', error: { code: 'BUILD_FAILED', message: 'Open CASCADE could not build the adapter. ' + (cause?.message ?? String(cause)) } })
+        return
+      }
+      try {
+        if (plan.features) job.featureMesh = await effects.buildFeatures(plan.features.after)
+      } catch (cause) {
+        if (job.status === 'running') Object.assign(job, { status: 'failed', error: { code: 'BUILD_FAILED', message: cause?.message ?? String(cause) } })
         return
       }
       if (job.status !== 'running') return

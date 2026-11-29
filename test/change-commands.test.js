@@ -2,13 +2,14 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createChangeCommands, planChanges } from '../src/change-commands.js'
 import { adapterDefaults } from '../src/adapter-spec.js'
+import { featureDefaults } from '../src/feature-spec.js'
 
 const joints = ['J1', 'J2', 'J3', 'J4', 'J5', 'J6'].map((joint, index) => ({ joint, limit: index === 2 ? 160 : 360 }))
 const options = { joints, teachEnd: 120 }
-const start = { workspace: 'inspect', frame: 30, pose: [0, -70, 104, -60, 75, 15], overrides: {}, taught: [], adapter: adapterDefaults }
+const start = { workspace: 'inspect', frame: 30, pose: [0, -70, 104, -60, 75, 15], overrides: {}, taught: [], adapter: adapterDefaults, features: featureDefaults }
 
 // A stand-in workbench: the project state, what is on screen and one undo history.
-function workbench({ build } = {}) {
+function workbench({ build, buildFeatures } = {}) {
   const state = { ...start, revision: 7, busy: false, undo: [] }
   const screen = { preview: null, played: null, cleared: 0 }
   const commands = createChangeCommands({
@@ -16,12 +17,14 @@ function workbench({ build } = {}) {
     read: () => state,
     effects: {
       buildAdapter: build ?? (async () => ({ positions: new Float32Array([0, 0, 0, 0.11, 0.012, 0.11]) })),
+      buildFeatures: buildFeatures ?? (async () => ({ positions: new Float32Array([0, 0, 0, 0.12, 0.06, 0.024]) })),
       show: (job) => { screen.preview = job },
       clear: () => { screen.preview = null; screen.cleared++ },
       commit: (job) => {
         const { plan } = job
         state.undo.push(plan)
         if (plan.adapter) state.adapter = plan.adapter.after
+        if (plan.features) state.features = plan.features.after
         if (plan.taught) state.taught = plan.taught.after
         if (plan.view) Object.assign(state, plan.view, { pose: plan.pose })
         state.revision++
@@ -138,4 +141,34 @@ test('preview_motion plays a preview program or the project program, and needs t
   assert.equal(project.source, 'project')
   assert.equal(screen.cleared, 1, 'playing the project motion takes the preview off screen')
   assert.throws(() => commands.preview_motion({ preview_id: preview.preview_id }), { code: 'PREVIEW_NOT_SHOWN' })
+})
+
+const wider = () => featureDefaults.steps.map((step) => (step.id === 's1' ? { ...step, size: [120, 60, 10] } : step))
+
+test('a part_steps change previews the rebuilt part and applies with the rest of the batch', async () => {
+  const { state, screen, commands } = workbench()
+  const preview = await commands.preview_changes({ expected_revision: 7, changes: [
+    { type: 'part_steps', steps: wider() },
+    { type: 'adapter_dimensions', dimensions: { count: 6 } },
+  ] })
+  assert.equal(preview.status, 'ready')
+  assert.deepEqual(preview.part.size_mm, [120, 60, 24])
+  assert.deepEqual(preview.part.steps.map((step) => step.summary).slice(0, 1), ['120 × 60 × 10 mm'])
+  assert.equal(screen.preview.featureMesh.positions.length, 6)
+  assert.equal(state.features, featureDefaults, 'nothing changes before apply')
+  commands.apply_changes({ expected_revision: 7, preview_id: preview.preview_id })
+  assert.equal(state.features.steps[0].size[0], 120)
+  assert.equal(state.adapter.count, 6)
+  assert.equal(state.undo.length, 1)
+})
+
+test('invalid or failing part steps are refused before anything is shown', async () => {
+  const bad = workbench()
+  await assert.rejects(bad.commands.preview_changes({ expected_revision: 7, changes: [{ type: 'part_steps', steps: [{ id: 's1', type: 'hole', diameter: 3, depth: null, at: [0, 0], pattern: { kind: 'single' } }] }] }),
+    { code: 'INVALID_STEPS', message: /^changes\[0\]: Step 1/ })
+  const failing = workbench({ buildFeatures: async () => { throw new Error('Step 2 (Box) leaves the part in 2 separate pieces.') } })
+  const job = await failing.commands.preview_changes({ expected_revision: 7, changes: [{ type: 'part_steps', steps: wider() }] })
+  assert.equal(job.status, 'failed')
+  assert.match(job.error.message, /^Step 2/)
+  assert.equal(failing.screen.preview, null)
 })

@@ -81,16 +81,16 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 <mac-user>@<
 
 ### ดูตัวอย่างก่อนแก้จริง
 
-- `preview_changes` รับ `project_id`, `expected_revision` และ `changes` ซึ่งเป็นรายการแก้ที่ทำตามลำดับ แต่ละรายการต่อจากรายการก่อนหน้า ชนิดที่รองรับคือ `adapter_dimensions` (มี `dimensions`), `joint_angles` (มี `angles`) และ `save_pose` (มี `frame` แบบไม่บังคับ) เช่น
+- `preview_changes` รับ `project_id`, `expected_revision` และ `changes` ซึ่งเป็นรายการแก้ที่ทำตามลำดับ แต่ละรายการต่อจากรายการก่อนหน้า ชนิดที่รองรับคือ `adapter_dimensions` (มี `dimensions`), `part_steps` (มี `steps` คือรายการขั้นตอนทั้งชุดแบบเดียวกับ `set_part_steps`), `joint_angles` (มี `angles`) และ `save_pose` (มี `frame` แบบไม่บังคับ) เช่น
 
   ```json
   [{"type":"joint_angles","angles":{"J1":0}}, {"type":"save_pose","frame":0},
    {"type":"joint_angles","angles":{"J1":70,"J2":-100}}, {"type":"save_pose","frame":120}]
   ```
 
-  ทุกรายการถูกตรวจก่อน รายการแรกที่ใช้ไม่ได้ทำให้ทั้งชุดถูกปฏิเสธพร้อมลำดับในข้อความ เช่น `changes[1]: J3 must be ...` ชุดที่ผ่านจะแสดงใน Workbench พร้อมแถบ **Preview from MCP** ที่มีปุ่ม Apply และ Discard โดยโปรเจกต์ยังไม่เปลี่ยน ท่าแขนแสดงในโหมด Teach ส่วนการแก้อะแดปเตอร์อย่างเดียวแสดงในโหมด CAD ระหว่างนั้นแผงแก้ท่าและแผงมิติจะล็อกไว้
+  ทุกรายการถูกตรวจก่อน รายการแรกที่ใช้ไม่ได้ทำให้ทั้งชุดถูกปฏิเสธพร้อมลำดับในข้อความ เช่น `changes[1]: J3 must be ...` ชุดที่ผ่านจะแสดงใน Workbench พร้อมแถบ **Preview from MCP** ที่มีปุ่ม Apply และ Discard โดยโปรเจกต์ยังไม่เปลี่ยน ท่าแขนแสดงในโหมด Teach ถ้าไม่มีท่าแขน การแก้ Part steps แสดงใน **CAD → Part steps** และการแก้อะแดปเตอร์อย่างเดียวแสดงใน **CAD → Flange adapter** ระหว่างนั้นแผงแก้ท่าและแผงมิติจะล็อกไว้
 
-  ผลลัพธ์มี `preview_id` (ใช้เป็น `job_id` ด้วย), `status`, `base_revision`, สรุปรายการแก้, มิติและขนาดอะแดปเตอร์ที่สร้างได้จริง, มุมสุดท้าย, ตำแหน่ง TCP และเฟรมของท่าที่สอน คำสั่งรอการสร้างได้นานสุด 20 วินาที ถ้ายังไม่เสร็จจะคืน `status: "running"` ให้เรียก `get_job` ต่อ ตัวอย่างใหม่แทนที่ตัวอย่างเดิมเสมอ
+  ผลลัพธ์มี `preview_id` (ใช้เป็น `job_id` ด้วย), `status`, `base_revision`, สรุปรายการแก้, มิติและขนาดอะแดปเตอร์ที่สร้างได้จริง, รายการขั้นตอนและขนาดของ Part steps (`part`), มุมสุดท้าย, ตำแหน่ง TCP และเฟรมของท่าที่สอน คำสั่งรอการสร้างได้นานสุด 20 วินาที ถ้ายังไม่เสร็จจะคืน `status: "running"` ให้เรียก `get_job` ต่อ ตัวอย่างใหม่แทนที่ตัวอย่างเดิมเสมอ
 
 - `get_job` รับ `job_id` แล้วคืนสถานะ `running`, `ready`, `failed`, `stale`, `replaced`, `discarded` หรือ `applied` พร้อมผลเมื่อพร้อม ถ้ายัง `running` จะรอสักครู่ก่อนตอบ
 - `apply_changes` รับ `project_id`, `expected_revision` และ `preview_id` แล้วใช้ตัวอย่างที่แสดงอยู่ตามที่เห็นทุกอย่าง โปรเจกต์ต้องยังอยู่ที่ `base_revision` ของตัวอย่าง ทั้งชุดเป็น Undo หนึ่งครั้ง และ Undo คืนมุมมองก่อนดูตัวอย่างด้วย กด Apply บนหน้าจอให้ผลเดียวกัน
@@ -98,7 +98,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 <mac-user>@<
 
 การแก้โปรเจกต์ใดๆ หลังสร้างตัวอย่าง ทั้งจากหน้าจอและ MCP ทำให้ตัวอย่างเป็น `stale` และหายจากหน้าจอ เปิดไฟล์โปรเจกต์ใหม่จะล้างตัวอย่างทั้งหมด
 
-รหัสข้อผิดพลาดของการดูตัวอย่าง: `INVALID_CHANGES`, `INVALID_DIMENSIONS`, `INVALID_ANGLES`, `INVALID_FRAME`, `NOT_IN_TEACH_MODE` (ใส่ `joint_angles` ก่อน `save_pose`), `PREVIEW_NOT_FOUND`, `PREVIEW_NOT_READY`, `PREVIEW_FAILED`, `PREVIEW_STALE`, `PREVIEW_DISCARDED`, `PREVIEW_ALREADY_APPLIED`, `PREVIEW_NOT_SHOWN` และ `NOT_ENOUGH_POSES`
+รหัสข้อผิดพลาดของการดูตัวอย่าง: `INVALID_CHANGES`, `INVALID_DIMENSIONS`, `INVALID_STEPS`, `INVALID_ANGLES`, `INVALID_FRAME`, `NOT_IN_TEACH_MODE` (ใส่ `joint_angles` ก่อน `save_pose`), `PREVIEW_NOT_FOUND`, `PREVIEW_NOT_READY`, `PREVIEW_FAILED`, `PREVIEW_STALE`, `PREVIEW_DISCARDED`, `PREVIEW_ALREADY_APPLIED`, `PREVIEW_NOT_SHOWN` และ `NOT_ENOUGH_POSES`
 
 ไฟล์ที่ส่งออกผ่าน MCP อยู่ใน `~/Documents/Assembly Lab Exports` ตั้งชื่อเป็นชื่อชิ้นงาน เวลา UTC และ revision เช่น `flange-adapter-20261129T115042Z-r0.step` client เลือกตำแหน่งหรือชื่อไฟล์เองไม่ได้ ส่วนปุ่ม Export บนหน้าจอยังเปิดหน้าต่างให้เลือกที่บันทึกตามเดิม
 

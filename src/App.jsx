@@ -125,6 +125,7 @@ export default function App() {
   const previewRef = useRef(null)
   previewRef.current = preview
   const previewMesh = preview?.mesh ?? null
+  const previewFeatureMesh = preview?.featureMesh ?? null
   const traced = useTraceWorkbench({ viewport, recordChange, setNotice })
   const { traceSpec, mesh } = traced
   // Stays mounted once opened so the imported image and point edits survive switching modes.
@@ -201,11 +202,12 @@ export default function App() {
       const view = previewRef.current?.saved ?? { workspace: workspaceRef.current, frame: frameRef.current, overrides: overridesRef.current }
       return {
         revision: editRevision.current, ...view, pose: projectPoseAt(view), taught: taughtRef.current,
-        adapter: adapterCommands.get_body().dimensions, busy: adapterCommands.getSnapshot().building,
+        adapter: adapterCommands.get_body().dimensions, features: featuresRef.current, busy: adapterCommands.getSnapshot().building,
       }
     },
     effects: {
       buildAdapter: (dimensions) => runCad('mesh', dimensions),
+      buildFeatures: (spec) => runCad('mesh', spec, 'feature'),
       tcpAt: (angles) => viewport.current.tcpAt(angles),
       show: showPreview,
       clear: discardPreview,
@@ -311,7 +313,7 @@ export default function App() {
     const saved = previewRef.current?.saved ?? {
       workspace: workspaceRef.current, frame: frameRef.current, overrides: overridesRef.current, cadSource: cadSourceRef.current,
     }
-    const next = { id: job.id, revision: job.revision, plan: job.plan, mesh: job.mesh, overrides: job.plan.view?.overrides ?? {}, saved }
+    const next = { id: job.id, revision: job.revision, plan: job.plan, mesh: job.mesh, featureMesh: job.featureMesh, overrides: job.plan.view?.overrides ?? {}, saved }
     previewRef.current = next
     setPreview(next)
     setPlaying(false)
@@ -320,8 +322,10 @@ export default function App() {
       setFrame(job.plan.view.frame)
       frameRef.current = job.plan.view.frame
     } else {
-      cadSourceRef.current = 'adapter'
-      setCadSource('adapter')
+      // A part change shows the feature part; an adapter-only change shows the adapter.
+      const source = job.plan.features ? 'feature' : 'adapter'
+      cadSourceRef.current = source
+      setCadSource(source)
       switchWorkspace('cad')
     }
     setNotice('Previewing ' + job.plan.summary.length + (job.plan.summary.length === 1 ? ' change' : ' changes') + ' from MCP.')
@@ -355,6 +359,12 @@ export default function App() {
     if (plan.adapter) {
       adapterCommands.commit(plan.adapter.after, job.mesh)
       changes.push({ type: 'adapter', before: plan.adapter.before, after: plan.adapter.after })
+    }
+    if (plan.features) {
+      changes.push({ type: 'features', before: plan.features.before, after: plan.features.after })
+      featureMesh.current = { spec: plan.features.after, mesh: job.featureMesh }
+      featuresRef.current = plan.features.after
+      setFeatures(plan.features.after)
     }
     if (plan.taught) {
       changes.push({ type: 'taught', before: plan.taught.before, after: plan.taught.after })
@@ -862,6 +872,11 @@ export default function App() {
       return
     }
     setCadMeshBuilding(true)
+    if (cadSource === 'feature' && previewFeatureMesh) {
+      viewport.current?.setAdapter(previewFeatureMesh, cadSource)
+      setCadMeshBuilding(false)
+      return
+    }
     const build = tracing ? runCad('mesh', traceSpec, 'trace') : cadSource === 'feature' ? buildFeatures(features) : runCad('mesh', dimensions)
     build.then((mesh) => {
       if (current) viewport.current?.setAdapter(mesh, cadSource)
@@ -873,7 +888,7 @@ export default function App() {
       if (current) setCadMeshBuilding(false)
     })
     return () => { current = false }
-  }, [ready, workspace, dimensions, adapterMesh, previewMesh, cadSource, traceSpec, features])
+  }, [ready, workspace, dimensions, adapterMesh, previewMesh, previewFeatureMesh, cadSource, traceSpec, features])
 
   useEffect(() => {
     if (!playing) return
@@ -1107,7 +1122,7 @@ export default function App() {
             </div>}
             {workspace === 'cad' && cadSource === 'adapter' && <CadPanel dimensions={preview?.plan.adapter?.after ?? dimensions} onApply={applyDimensions} onExport={exportAdapter}
               building={cadBuilding || !ready} locked={Boolean(preview)} exporting={stepExporting} error={cadError} />}
-            {workspace === 'cad' && cadSource === 'feature' && <FeaturePanel spec={features} onChange={changeFeatures} onExport={exportAdapter}
+            {workspace === 'cad' && cadSource === 'feature' && <FeaturePanel spec={preview?.plan.features?.after ?? features} onChange={changeFeatures} onExport={exportAdapter}
               building={cadBuilding || !ready} exporting={stepExporting} error={cadError} locked={Boolean(preview)} />}
             {traceOpened && <div hidden={workspace !== 'cad' || cadSource !== 'trace'}>
               <Suspense fallback={<p className="mode-copy">Loading trace tools…</p>}>

@@ -354,14 +354,15 @@ struct PreviewArgs {
 fn change_list_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "type": "array",
-        "description": "Changes applied in order, each building on the one before. joint_angles moves the arm in Teach mode; save_pose saves the pose at that point as a keyframe.",
+        "description": "Changes applied in order, each building on the one before. part_steps replaces the feature part's whole step list (as for set_part_steps); joint_angles moves the arm in Teach mode; save_pose saves the pose at that point as a keyframe.",
         "minItems": 1,
         "maxItems": 50,
         "items": {
             "type": "object",
             "required": ["type"],
             "properties": {
-                "type": { "enum": ["adapter_dimensions", "joint_angles", "save_pose"] },
+                "type": { "enum": ["adapter_dimensions", "part_steps", "joint_angles", "save_pose"] },
+                "steps": { "type": "array", "items": { "type": "object" }, "description": "For part_steps: the whole ordered step list, as get_body with id feature-part returns it." },
                 "dimensions": { "type": "object", "description": "For adapter_dimensions: only the dimensions to change, in mm (diameter, thickness, bore, pitch, hole, count)." },
                 "angles": { "type": "object", "description": "For joint_angles: only the joints to change, such as {\"J2\": -80}, in degrees." },
                 "frame": { "type": "integer", "minimum": 0, "maximum": 120, "description": "For save_pose: the timeline frame. Defaults to the playhead." }
@@ -565,7 +566,7 @@ impl AssemblyLab {
         call_tool("export_glb", json!(args)).await
     }
     #[tool(
-        description = "Preview a batch of edits without changing the project: adapter dimensions, joint angles and saved poses, in order. Every change is checked first. The result is shown in the workbench with Apply and Discard, and returned with the built adapter size, final pose, TCP and taught frames. Returns status ready, or running with a job_id for get_job if the build takes longer. Any project edit makes the preview stale.",
+        description = "Preview a batch of edits without changing the project: adapter dimensions, feature part steps, joint angles and saved poses, in order. Every change is checked first. The result is shown in the workbench with Apply and Discard, and returned with the built adapter and part sizes, final pose, TCP and taught frames. Returns status ready, or running with a job_id for get_job if the build takes longer. Any project edit makes the preview stale.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     async fn preview_changes(&self, Parameters(args): Parameters<PreviewArgs>) -> CallToolResult {
