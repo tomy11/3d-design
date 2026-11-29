@@ -291,6 +291,9 @@ input[type="range"] { width: 100%; accent-color: var(--accent); cursor: ew-resiz
 .dialog-content dd { text-align: right; }
 .model-credit { margin-top: 8px; line-height: 1.5; font-size: 12px; }
 kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px; padding: 2px 4px; white-space: nowrap; }
+.preview-banner { z-index: 3; position: absolute; top: 10px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; max-width: calc(100% - 32px); padding: 8px 10px 8px 14px; background: #2a2412; border: 1px solid #b8912f; color: #fdf1d2; border-radius: 6px; font-size: 13px; box-shadow: 0 6px 20px #0005; }
+.preview-banner > div { display: flex; flex-direction: column; min-width: 0; }
+.preview-banner span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #e6d3a1; }
 .toast { z-index: 5; position: fixed; bottom: 38px; right: 12px; max-width: calc(100vw - 24px); padding: 10px 14px; background: #25324a; border: 1px solid #566b94; color: #eaf1ff; border-radius: 6px; font-size: 14px; box-shadow: 0 8px 26px #0005; }
 
 @media (pointer: coarse) {

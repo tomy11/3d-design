@@ -89,8 +89,17 @@ export function createAdapterCommands({ runCad, onEdit }) {
     publish(makeSnapshot(snapshot.revision + 1, dimensions))
   }
 
+  // Commits dimensions already built elsewhere (an applied preview). The caller records the Undo step.
+  function commit(dimensions, mesh) {
+    const invalid = validateAdapter(dimensions)
+    if (invalid) throw fail('INVALID_DIMENSIONS', invalid)
+    if (pending) throw fail('ADAPTER_BUSY', 'The adapter is already rebuilding.')
+    publish(makeSnapshot(snapshot.revision + 1, dimensions, mesh))
+  }
+
   return {
     get_body,
+    commit,
     set_adapter_dimensions,
     restore,
     getSnapshot: () => snapshot,

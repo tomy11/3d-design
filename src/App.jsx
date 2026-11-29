@@ -14,6 +14,7 @@ import { createAdapterCommands } from './adapter-commands'
 import { useDesktopMcp } from './desktop-mcp'
 import { createRobotCommands } from './robot-commands'
 import { createPartCommands } from './part-commands'
+import { createChangeCommands } from './change-commands'
 import { runCad } from './adapter-client'
 import { decodeProject, desktop, openNativeProject, readBrowserProject, saveGlb, saveProject, saveStep, writeExport } from './project-file'
 import { createViewport } from './viewport'
@@ -111,6 +112,11 @@ export default function App() {
   const [playing, setPlaying] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [notice, setNotice] = useState('')
+  // A batch of MCP changes shown before it is applied: { id, revision, plan, mesh, overrides, saved }.
+  const [preview, setPreview] = useState(null)
+  const previewRef = useRef(null)
+  previewRef.current = preview
+  const previewMesh = preview?.mesh ?? null
   const traced = useTraceWorkbench({ viewport, recordChange, setNotice })
   const { traceSpec, mesh } = traced
   // Stays mounted once opened so the imported image and point edits survive switching modes.
@@ -168,6 +174,43 @@ export default function App() {
       },
     },
   })
+  // Previews of MCP change batches. The commands live for the whole session (they hold the jobs),
+  // so they reach this render's state through changeHost.
+  const changeHost = useRef(null)
+  changeHost.current = {
+    read: () => {
+      // While a preview is on screen, the project is still in the view saved before it.
+      const view = previewRef.current?.saved ?? { workspace: workspaceRef.current, frame: frameRef.current, overrides: overridesRef.current }
+      return {
+        revision: editRevision.current, ...view, pose: projectPoseAt(view), taught: taughtRef.current,
+        adapter: adapterCommands.get_body().dimensions, busy: adapterCommands.getSnapshot().building,
+      }
+    },
+    effects: {
+      buildAdapter: (dimensions) => runCad('mesh', dimensions),
+      tcpAt: (angles) => viewport.current.tcpAt(angles),
+      show: showPreview,
+      clear: discardPreview,
+      commit: commitPreview,
+      play: (keys) => {
+        if (workspaceRef.current !== 'teach') switchWorkspace('teach')
+        if (previewRef.current) setPreview({ ...previewRef.current, overrides: {} })
+        else {
+          setOverrides({})
+          overridesRef.current = {}
+        }
+        setFrame(0)
+        frameRef.current = 0
+        setPlaying(true)
+        setNotice('Playing ' + (previewRef.current ? 'the previewed' : 'the taught') + ' motion (' + keys.length + ' poses) via MCP.')
+      },
+    },
+  }
+  const [changeCommands] = useState(() => createChangeCommands({
+    joints, teachEnd, fps,
+    read: () => changeHost.current.read(),
+    effects: new Proxy({}, { get: (_, name) => (...args) => changeHost.current.effects[name](...args) }),
+  }))
   const rotateMcpProjectId = useDesktopMcp(ready, {
     get_scene: () => ({ revision: editRevision.current, ...viewport.current.sceneReadout(cadSource) }),
     get_robot_pose: () => ({ revision: editRevision.current, ...viewport.current.robotPoseReadout() }),
@@ -185,6 +228,10 @@ export default function App() {
     save_pose: (args) => robotCommands.save_pose(args),
     undo: (args) => robotCommands.undo(args),
     redo: (args) => robotCommands.redo(args),
+    preview_changes: (args) => changeCommands.preview_changes(args),
+    get_job: (args) => changeCommands.get_job(args),
+    apply_changes: (args) => changeCommands.apply_changes(args),
+    preview_motion: (args) => changeCommands.preview_motion(args),
   }, (name) => name === 'set_adapter_dimensions' ? adapterCommands.getSnapshot().revision : editRevision.current)
   const [error, setError] = useState(false)
   const frameRef = useRef(0)
@@ -192,9 +239,10 @@ export default function App() {
   const sliding = useRef({ id: 0, index: -1, at: 0 })
   const overridesRef = useRef({})
   const cameraMoved = useRef(false)
+  const shownTaught = preview?.plan.taught?.after ?? taught
   const program = workspace === 'teach' ? taught : workspace === 'pick' ? pickKeys : keyframes
   const lastFrame = workspace === 'teach' ? teachEnd : program.at(-1).frame
-  const canPlay = ready && workspace !== 'service' && workspace !== 'cad' && (workspace !== 'teach' || taught.length > 1)
+  const canPlay = ready && workspace !== 'service' && workspace !== 'cad' && (workspace !== 'teach' || shownTaught.length > 1)
   // Kept in step during render, not in an effect: an effect can run after a newer edit has already
   // moved the playhead, and would put back the old frame.
   overridesRef.current = overrides
@@ -203,6 +251,16 @@ export default function App() {
     if (workspace === 'service') return servicePose
     return sampleProgram(program, frame).map((angle, index) => overrides[index] ?? angle)
   }, [workspace, servicePose, program, frame, overrides])
+  // What the viewport and Teach panels show: the preview's motion and pose while one is on screen.
+  const shownPose = useMemo(() => {
+    if (!preview?.plan.view || workspace !== 'teach') return pose
+    return sampleProgram(shownTaught, frame).map((angle, index) => preview.overrides[index] ?? angle)
+  }, [preview, workspace, shownTaught, frame, pose])
+  // Any edit to the project makes the preview stale, so it leaves the screen.
+  if (preview && preview.revision !== editRevision.current) {
+    previewRef.current = null
+    setPreview(null)
+  }
   // The pose an edit has just set, before React renders it, so a fast next MCP call builds on it.
   function refreshPose() {
     const shown = workspaceRef.current
@@ -213,8 +271,99 @@ export default function App() {
   poseRef.current = pose
   dragTcpRef.current = dragTcp
 
+  // The project pose in a given view, computed without waiting for a render.
+  function projectPoseAt({ workspace: shown, frame: at, overrides: extra }) {
+    if (shown === 'service') return servicePose
+    const keys = shown === 'teach' ? taughtRef.current : shown === 'pick' ? pickKeys : keyframes
+    return sampleProgram(keys, at).map((angle, index) => extra[index] ?? angle)
+  }
+
+  // Shows a ready preview: Teach mode for robot changes, CAD mode for adapter-only changes.
+  // The view from before the first preview is kept, so Discard can put it back.
+  function showPreview(job) {
+    const saved = previewRef.current?.saved ?? {
+      workspace: workspaceRef.current, frame: frameRef.current, overrides: overridesRef.current, cadSource: cadSourceRef.current,
+    }
+    const next = { id: job.id, revision: job.revision, plan: job.plan, mesh: job.mesh, overrides: job.plan.view?.overrides ?? {}, saved }
+    previewRef.current = next
+    setPreview(next)
+    setPlaying(false)
+    if (job.plan.view) {
+      switchWorkspace('teach')
+      setFrame(job.plan.view.frame)
+      frameRef.current = job.plan.view.frame
+    } else {
+      cadSourceRef.current = 'adapter'
+      setCadSource('adapter')
+      switchWorkspace('cad')
+    }
+    setNotice('Previewing ' + job.plan.summary.length + (job.plan.summary.length === 1 ? ' change' : ' changes') + ' from MCP.')
+  }
+
+  // Takes the preview off screen and puts back the view from before it.
+  function discardPreview() {
+    const shown = previewRef.current
+    if (!shown) return
+    previewRef.current = null
+    setPreview(null)
+    setPlaying(false)
+    const { saved } = shown
+    if (saved.cadSource !== cadSourceRef.current) {
+      cadSourceRef.current = saved.cadSource
+      setCadSource(saved.cadSource)
+    }
+    switchWorkspace(saved.workspace)
+    setFrame(saved.frame)
+    setOverrides(saved.overrides)
+    frameRef.current = saved.frame
+    overridesRef.current = saved.overrides
+    refreshPose()
+  }
+
+  // Applies the preview as it was shown, as one Undo step for the whole batch.
+  function commitPreview(job) {
+    const { plan } = job
+    const saved = previewRef.current?.saved
+    const changes = []
+    if (plan.adapter) {
+      adapterCommands.commit(plan.adapter.after, job.mesh)
+      changes.push({ type: 'adapter', before: plan.adapter.before, after: plan.adapter.after })
+    }
+    if (plan.taught) {
+      changes.push({ type: 'taught', before: plan.taught.before, after: plan.taught.after })
+      taughtRef.current = plan.taught.after
+      setTaught(plan.taught.after)
+      persistTaughtProgram(plan.taught.after)
+    }
+    if (plan.view) {
+      const { cadSource: _source, ...before } = saved
+      changes.push({ type: 'pose', before, after: plan.view })
+      setPlaying(false)
+      if (workspaceRef.current !== 'teach') switchWorkspace('teach')
+      setFrame(plan.view.frame)
+      setOverrides(plan.view.overrides)
+      frameRef.current = plan.view.frame
+      overridesRef.current = plan.view.overrides
+    }
+    const label = 'previewed changes (' + plan.summary.length + ')'
+    recordChange({ type: 'batch', label, changes })
+    previewRef.current = null
+    setPreview(null)
+    refreshPose()
+    setNotice('Applied ' + label + '.')
+    return label
+  }
+
+  async function applyShownPreview() {
+    try {
+      await changeCommands.apply_changes({ expected_revision: editRevision.current, preview_id: previewRef.current?.id })
+    } catch (failure) {
+      setNotice(failure?.message ?? String(failure))
+    }
+  }
+
   function recordChange(change) {
-    if (JSON.stringify(change.before) === JSON.stringify(change.after)) return
+    if (change.type !== 'batch' && JSON.stringify(change.before) === JSON.stringify(change.after)) return
     const stack = history.current.undo
     stack.push(change)
     if (stack.length > 100) stack.shift()
@@ -243,13 +392,12 @@ export default function App() {
     setOverrides(next)
   }
 
-  // Returns the label of the change it reverted or reapplied, or null.
-  function moveHistory(direction) {
-    if (adapterCommands.getSnapshot().building) return null
-    const from = history.current[direction]
-    const change = from.pop()
-    if (!change) return null
-    const undo = direction === 'undo'
+  // Puts back one recorded change; a batch puts back its changes in reverse order on undo.
+  function restoreChange(change, undo) {
+    if (change.type === 'batch') {
+      for (const part of undo ? [...change.changes].reverse() : change.changes) restoreChange(part, undo)
+      return
+    }
     const value = undo ? change.before : change.after
     if (change.type === 'adapter') adapterCommands.restore(value)
     if (change.type === 'trace') traced.setTrace(value)
@@ -279,6 +427,16 @@ export default function App() {
       }
       refreshPose()
     }
+  }
+
+  // Returns the label of the change it reverted or reapplied, or null.
+  function moveHistory(direction) {
+    if (adapterCommands.getSnapshot().building) return null
+    const from = history.current[direction]
+    const change = from.pop()
+    if (!change) return null
+    const undo = direction === 'undo'
+    restoreChange(change, undo)
     history.current[undo ? 'redo' : 'undo'].push(change)
     editRevision.current += 1
     setHistoryVersion((version) => version + 1)
@@ -326,6 +484,9 @@ export default function App() {
     setServicePose(snapshot.pose)
     adapterCommands.restore(snapshot.adapter)
     rotateMcpProjectId()
+    changeCommands.reset()
+    previewRef.current = null
+    setPreview(null)
     setExpanded(snapshot.expanded)
     setSelected(snapshot.selected)
     setHidden(snapshot.hidden)
@@ -485,6 +646,7 @@ export default function App() {
 
   function seek(next) {
     setOverrides({})
+    if (previewRef.current) setPreview({ ...previewRef.current, overrides: {} })
     setFrame(next)
   }
 
@@ -527,7 +689,10 @@ export default function App() {
 
   function togglePlayback() {
     if (!canPlay) return
-    if (!playing) setOverrides({})
+    if (!playing) {
+      setOverrides({})
+      if (previewRef.current) setPreview({ ...previewRef.current, overrides: {} })
+    }
     setPlaying(!playing)
   }
 
@@ -587,18 +752,18 @@ export default function App() {
   useEffect(() => { viewport.current?.setGrid(grid) }, [ready, grid])
   useEffect(() => { viewport.current?.setToolAxes(showAxes) }, [ready, showAxes])
   useEffect(() => {
-    viewport.current?.setTcpHandle(workspace === 'teach' ? tcpControl.handle : null, tcpControl.frame === 'tool' ? 'local' : 'world')
-  }, [ready, workspace, tcpControl])
+    viewport.current?.setTcpHandle(workspace === 'teach' && !preview ? tcpControl.handle : null, tcpControl.frame === 'tool' ? 'local' : 'world')
+  }, [ready, workspace, tcpControl, preview])
   useEffect(() => {
     if (workspace === 'inspect') viewport.current?.setExplosion(explosion, false)
   }, [ready, workspace, explosion])
   useEffect(() => {
     const api = viewport.current
     if (api) {
-      api.setPose(pose, frame)
+      api.setPose(shownPose, frame)
       if (workspace === 'teach' || workspace === 'pick') setToolValues(api.toolReadout())
     }
-  }, [ready, frame, pose, workspace])
+  }, [ready, frame, shownPose, workspace])
   useEffect(() => {
     const api = viewport.current
     if (!api || workspace !== 'pick') return
@@ -649,8 +814,8 @@ export default function App() {
       return
     }
     viewport.current?.refitAdapter()
-    if (!tracing && adapterMesh) {
-      viewport.current?.setAdapter(adapterMesh, cadSource)
+    if (!tracing && (previewMesh || adapterMesh)) {
+      viewport.current?.setAdapter(previewMesh ?? adapterMesh, cadSource)
       setCadMeshBuilding(false)
       return
     }
@@ -664,7 +829,7 @@ export default function App() {
       if (current) setCadMeshBuilding(false)
     })
     return () => { current = false }
-  }, [ready, workspace, dimensions, adapterMesh, cadSource, traceSpec])
+  }, [ready, workspace, dimensions, adapterMesh, previewMesh, cadSource, traceSpec])
 
   useEffect(() => {
     if (!playing) return
@@ -787,7 +952,7 @@ export default function App() {
             <IconButton label={fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'} aria-pressed={fullscreen} onClick={toggleFullscreen}>
               {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
             </IconButton>
-            <Button variant="outline" aria-label={workspace === 'cad' ? 'Export STEP' : 'Export GLB'} onClick={workspace === 'cad' ? exportAdapter : exportScene} disabled={!ready || exporting || (workspace === 'cad' && (cadBuilding || stepExporting || Boolean(cadError) || (cadSource === 'trace' && !traceSpec)))} className="export-button"><Download size={16} /><span>{exporting || stepExporting ? 'Exporting…' : workspace === 'cad' ? 'Export STEP' : 'Export GLB'}</span></Button>
+            <Button variant="outline" aria-label={workspace === 'cad' ? 'Export STEP' : 'Export GLB'} onClick={workspace === 'cad' ? exportAdapter : exportScene} disabled={!ready || exporting || (workspace === 'cad' && (cadBuilding || Boolean(preview) || stepExporting || Boolean(cadError) || (cadSource === 'trace' && !traceSpec)))} className="export-button"><Download size={16} /><span>{exporting || stepExporting ? 'Exporting…' : workspace === 'cad' ? 'Export STEP' : 'Export GLB'}</span></Button>
           </div>
         </div>
       </header>
@@ -839,6 +1004,11 @@ export default function App() {
               <div className="render-area">
                 <div className="canvas-mount" ref={mount} />
                 {workspace === 'cad' && cadBuilding && <span role="status" className="cad-loading">Building solid…</span>}
+                {preview && <div className="preview-banner" role="status" aria-label="Change preview">
+                  <div><strong>Preview from MCP</strong><span>{preview.plan.summary.join(' · ')}</span></div>
+                  <Button size="sm" onClick={applyShownPreview}>Apply</Button>
+                  <Button size="sm" variant="outline" onClick={() => changeCommands.discard()}>Discard</Button>
+                </div>}
                 {!ready && <div className="render-error" role="status">{error ? 'The UR10e model could not load. Reload the page in a browser with WebGL 2 enabled.' : 'Loading UR10e CAD…'}</div>}
                 {workspace === 'inspect' && explosion > 0 && <label className="explosion-slider">Separation <input type="range" aria-label="Part separation" min="0.05" max="1" step="0.01" value={explosion} onChange={(event) => changeExplosion(Number(event.target.value))} /></label>}
                 {(workspace === 'inspect' || workspace === 'teach') && isolated && <button className="isolation-chip" onClick={() => setIsolated(null)}><Focus size={13} /> {parts[isolated].name} isolated <X size={13} /></button>}
@@ -866,7 +1036,7 @@ export default function App() {
             {!lowerDockVisible ? null : workspace === 'service' ? <ServiceFooter joint={serviceJoint} /> : <Timeline frame={frame} playing={playing} setFrame={seek}
               setPlaying={(value) => value ? togglePlayback() : setPlaying(false)} lastFrame={lastFrame} canPlay={canPlay}
               trackName={workspace === 'teach' ? 'Taught poses' : workspace === 'pick' ? 'Pick & place' : 'Joint motion'}
-              markers={workspace === 'teach' ? taught.map((key) => ({ ...key, name: 'Saved pose' })) : program}
+              markers={workspace === 'teach' ? shownTaught.map((key) => ({ ...key, name: 'Saved pose' })) : program}
             />}
           </div>
 
@@ -891,8 +1061,8 @@ export default function App() {
               {[['adapter', 'Flange adapter'], ['trace', 'Trace image']].map(([id, label]) =>
                 <Button key={id} size="sm" variant="outline" aria-pressed={cadSource === id} onClick={() => setCadSource(id)}>{label}</Button>)}
             </div>}
-            {workspace === 'cad' && cadSource === 'adapter' && <CadPanel dimensions={dimensions} onApply={applyDimensions} onExport={exportAdapter}
-              building={cadBuilding || !ready} exporting={stepExporting} error={cadError} />}
+            {workspace === 'cad' && cadSource === 'adapter' && <CadPanel dimensions={preview?.plan.adapter?.after ?? dimensions} onApply={applyDimensions} onExport={exportAdapter}
+              building={cadBuilding || !ready} locked={Boolean(preview)} exporting={stepExporting} error={cadError} />}
             {traceOpened && <div hidden={workspace !== 'cad' || cadSource !== 'trace'}>
               <Suspense fallback={<p className="mode-copy">Loading trace tools…</p>}>
                 <TracePanel {...traced.panelProps} onBuild={traced.build} onExport={exportAdapter} building={cadBuilding || !ready} exporting={stepExporting}
@@ -900,8 +1070,8 @@ export default function App() {
               </Suspense>
             </div>}
             {(workspace === 'teach' || workspace === 'pick') && <ToolFrame values={toolValues} axes={showAxes} setAxes={setShowAxes} pick={workspace === 'pick'}
-              onTarget={workspace === 'teach' && ready ? moveTcp : null} />}
-            {workspace === 'teach' && <TeachPanels {...{ pose, setJoint, frame, ready }} onJog={jogTcp} tcpControl={tcpControl} setTcpControl={setTcpControl} keys={taught} onSeek={(at) => { setPlaying(false); seek(at) }} onSave={savePose} onDelete={deletePose} />}
+              onTarget={workspace === 'teach' && ready && !preview ? moveTcp : null} />}
+            {workspace === 'teach' && <TeachPanels pose={shownPose} setJoint={setJoint} frame={frame} ready={ready && !preview} onJog={jogTcp} tcpControl={tcpControl} setTcpControl={setTcpControl} keys={shownTaught} onSeek={(at) => { setPlaying(false); seek(at) }} onSave={savePose} onDelete={deletePose} />}
             {workspace === 'pick' && <PickPanel frame={frame} seek={(at) => { setPlaying(false); seek(at) }}
               mount={toolMount} onMount={setToolMount} retarget={retarget} onRetarget={setRetarget} clearance={clearance} />}
             {workspace === 'service' && <ServicePanels joint={serviceJoint} setJoint={setServiceJoint} separation={separation} setSeparation={setSeparation}

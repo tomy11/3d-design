@@ -337,6 +337,68 @@ struct StepArgs {
     request_id: Option<String>,
 }
 
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PreviewArgs {
+    #[schemars(description = "Project session ID returned by get_robot_pose, get_scene or get_body.")]
+    project_id: String,
+    #[schemars(description = "Current project revision returned by get_robot_pose or get_scene.")]
+    expected_revision: u64,
+    #[schemars(schema_with = "change_list_schema")]
+    changes: Value,
+    #[schemars(description = REQUEST_ID)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+}
+
+fn change_list_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "array",
+        "description": "Changes applied in order, each building on the one before. joint_angles moves the arm in Teach mode; save_pose saves the pose at that point as a keyframe.",
+        "minItems": 1,
+        "maxItems": 50,
+        "items": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+                "type": { "enum": ["adapter_dimensions", "joint_angles", "save_pose"] },
+                "dimensions": { "type": "object", "description": "For adapter_dimensions: only the dimensions to change, in mm (diameter, thickness, bore, pitch, hole, count)." },
+                "angles": { "type": "object", "description": "For joint_angles: only the joints to change, such as {\"J2\": -80}, in degrees." },
+                "frame": { "type": "integer", "minimum": 0, "maximum": 120, "description": "For save_pose: the timeline frame. Defaults to the playhead." }
+            }
+        }
+    })
+}
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ApplyArgs {
+    #[schemars(description = "Project session ID returned by get_robot_pose, get_scene or get_body.")]
+    project_id: String,
+    #[schemars(description = "Current project revision, which must still be the preview's base_revision.")]
+    expected_revision: u64,
+    #[schemars(description = "preview_id returned by preview_changes or get_job.")]
+    preview_id: String,
+    #[schemars(description = REQUEST_ID)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct JobArgs {
+    #[schemars(description = "job_id returned by preview_changes.")]
+    job_id: String,
+}
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MotionArgs {
+    #[schemars(description = "Play this preview's taught motion. Omit to play the project's taught motion, which takes any preview off screen.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview_id: Option<String>,
+}
+
 fn dimension_patch_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "type": "object",
@@ -451,6 +513,37 @@ impl AssemblyLab {
     async fn export_glb(&self, Parameters(args): Parameters<HistoryArgs>) -> CallToolResult {
         call_tool("export_glb", json!(args)).await
     }
+    #[tool(
+        description = "Preview a batch of edits without changing the project: adapter dimensions, joint angles and saved poses, in order. Every change is checked first. The result is shown in the workbench with Apply and Discard, and returned with the built adapter size, final pose, TCP and taught frames. Returns status ready, or running with a job_id for get_job if the build takes longer. Any project edit makes the preview stale.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    async fn preview_changes(&self, Parameters(args): Parameters<PreviewArgs>) -> CallToolResult {
+        call_tool("preview_changes", json!(args)).await
+    }
+
+    #[tool(
+        description = "Read a preview job: running, ready, failed, stale, replaced, discarded or applied, with the preview's results once ready. Waits briefly while it is still running.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_job(&self, Parameters(args): Parameters<JobArgs>) -> CallToolResult {
+        call_tool("get_job", json!(args)).await
+    }
+
+    #[tool(
+        description = "Apply the preview on screen exactly as shown. The project must still be at the preview's base revision. The whole batch is one Undo step.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    async fn apply_changes(&self, Parameters(args): Parameters<ApplyArgs>) -> CallToolResult {
+        call_tool("apply_changes", json!(args)).await
+    }
+
+    #[tool(
+        description = "Play taught motion in Teach mode's timeline so the user can watch it: a preview's motion with preview_id, otherwise the project's. Changes nothing in the project. Returns each keyframe's time, joints and TCP position. Needs at least two poses.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    async fn preview_motion(&self, Parameters(args): Parameters<MotionArgs>) -> CallToolResult {
+        call_tool("preview_motion", json!(args)).await
+    }
 }
 
 async fn call_tool(name: &str, arguments: Value) -> CallToolResult {
@@ -467,7 +560,7 @@ async fn call_tool(name: &str, arguments: Value) -> CallToolResult {
 
 #[tool_handler(
     name = "assembly-lab",
-    instructions = "Open the Assembly Lab desktop workbench before calling these tools. Read before editing: get_body for the adapter, get_robot_pose for joints, poses, undo and redo. Pass the project_id and revision you read, and read again after REVISION_CONFLICT. Give each edit a new request_id so a retry after a timeout cannot apply it twice."
+    instructions = "Open the Assembly Lab desktop workbench before calling these tools. Read before editing: get_body for the adapter, get_robot_pose for joints, poses, undo and redo. Pass the project_id and revision you read, and read again after REVISION_CONFLICT. Give each edit a new request_id so a retry after a timeout cannot apply it twice. To let the user check a batch first, call preview_changes, then apply_changes with its preview_id."
 )]
 impl ServerHandler for AssemblyLab {}
 

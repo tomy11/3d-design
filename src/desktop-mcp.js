@@ -7,8 +7,10 @@ function newProjectId() {
 }
 
 // Tools that change the project: they must name the open project and may carry a request_id.
-// Exports count too: they write files, and should be of the revision the client read.
-const edits = new Set(['set_adapter_dimensions', 'set_joint_angles', 'save_pose', 'undo', 'redo', 'build_trace_solid', 'export_step', 'export_glb'])
+// Exports count too: they write files, and should be of the revision the client read. So do
+// previews: they take over the viewport, and are tied to the project they were made from.
+const edits = new Set(['set_adapter_dimensions', 'set_joint_angles', 'save_pose', 'undo', 'redo', 'build_trace_solid', 'export_step', 'export_glb',
+  'preview_changes', 'apply_changes'])
 
 // tools maps each MCP tool name to a function of its arguments. It is read at call time, so it
 // always sees the workbench's latest state. revision() is the project revision for conflicts.
