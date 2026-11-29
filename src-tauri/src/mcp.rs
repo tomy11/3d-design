@@ -305,9 +305,42 @@ struct SavePoseArgs {
     #[schemars(description = "Timeline frame from 0 to 120 at 30 FPS. Defaults to the playhead.")]
     #[serde(skip_serializing_if = "Option::is_none")]
     frame: Option<u32>,
+    #[schemars(schema_with = "motion_schema")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    motion: Option<String>,
     #[schemars(description = REQUEST_ID)]
     #[serde(skip_serializing_if = "Option::is_none")]
     request_id: Option<String>,
+}
+
+fn motion_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "enum": ["joint", "linear"],
+        "description": "How the arm reaches this pose from the one before: joint turns every joint evenly; linear moves the TCP in a straight line. Omit to keep a resaved pose's motion (joint for a new pose)."
+    })
+}
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MotionTypeArgs {
+    #[schemars(description = "Project session ID returned by get_robot_pose.")]
+    project_id: String,
+    #[schemars(description = "Current project revision returned by get_robot_pose.")]
+    expected_revision: u64,
+    #[schemars(description = "Frame of an existing taught pose, not the first.")]
+    frame: u32,
+    #[schemars(schema_with = "motion_required_schema")]
+    motion: String,
+    #[schemars(description = REQUEST_ID)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+}
+
+fn motion_required_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "enum": ["joint", "linear"],
+        "description": "joint turns every joint evenly; linear moves the TCP in a straight line from the pose before."
+    })
 }
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
@@ -365,7 +398,8 @@ fn change_list_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
                 "steps": { "type": "array", "items": { "type": "object" }, "description": "For part_steps: the whole ordered step list, as get_body with id feature-part returns it." },
                 "dimensions": { "type": "object", "description": "For adapter_dimensions: only the dimensions to change, in mm (diameter, thickness, bore, pitch, hole, count)." },
                 "angles": { "type": "object", "description": "For joint_angles: only the joints to change, such as {\"J2\": -80}, in degrees." },
-                "frame": { "type": "integer", "minimum": 0, "maximum": 120, "description": "For save_pose: the timeline frame. Defaults to the playhead." }
+                "frame": { "type": "integer", "minimum": 0, "maximum": 120, "description": "For save_pose: the timeline frame. Defaults to the playhead." },
+                "motion": { "enum": ["joint", "linear"], "description": "For save_pose: how the arm reaches this pose, a joint move or a straight TCP line." }
             }
         }
     })
@@ -522,11 +556,19 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Save the pose shown in Teach mode as the taught keyframe at a timeline frame, replacing any keyframe already there, and move the playhead to it. Taught motion plays between keyframes. One Undo step.",
+        description = "Save the pose shown in Teach mode as the taught keyframe at a timeline frame, replacing any keyframe already there, and move the playhead to it. Taught motion plays between keyframes, as a joint move or, with motion linear, a straight TCP line. One Undo step.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     async fn save_pose(&self, Parameters(args): Parameters<SavePoseArgs>) -> CallToolResult {
         call_tool("save_pose", json!(args)).await
+    }
+
+    #[tool(
+        description = "Set how the arm reaches an existing taught pose: a joint move, or a linear move that keeps the TCP on a straight line from the pose before. A linear move is solved at once; if the line is out of reach or would flip the arm, the reply's line says where and the motion plays as a joint move. One Undo step.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    async fn set_keyframe_motion(&self, Parameters(args): Parameters<MotionTypeArgs>) -> CallToolResult {
+        call_tool("set_keyframe_motion", json!(args)).await
     }
 
     #[tool(
@@ -600,7 +642,7 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Play taught motion in Teach mode's timeline so the user can watch it: a preview's motion with preview_id, otherwise the project's. Changes nothing in the project. Returns each keyframe's time, joints and TCP position. Needs at least two poses.",
+        description = "Play taught motion in Teach mode's timeline so the user can watch it: a preview's motion with preview_id, otherwise the project's. Changes nothing in the project. Returns each keyframe's time, motion, joints and TCP position, and whether each linear move could be followed. Needs at least two poses.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     async fn preview_motion(&self, Parameters(args): Parameters<MotionArgs>) -> CallToolResult {

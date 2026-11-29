@@ -7,6 +7,7 @@ import { driveIndex, makeDrive } from './drive'
 import { loadGripper, makePickCell, pinchOffset } from './pick-cell'
 import { boxObstacle, checkClearance, nodeObstacle } from './clearance'
 import { solvePose } from './ik'
+import { solveLinearMoves } from './motion'
 import modelNotice from '../public/models/ur10e-license.txt?raw'
 import gripperNotice from '../public/models/robotiq-license.txt?raw'
 
@@ -428,17 +429,31 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
     return new T.Matrix4().compose(new T.Vector3(...position.map((value) => value / 1000)), quaternion, new T.Vector3(1, 1, 1))
   }
 
-  function robotPoseReadout() {
-    const { position, rotation } = toolReadout()
+  // The robot pose for MCP. state ({ angles, frame, workspace }) is the workbench's own pose, which an
+  // edit sets at once; without it this reads the arm as last drawn, which lags an edit by a frame.
+  function robotPoseReadout(state) {
+    const shown = state?.workspace ?? workspace
+    const saved = pivots.map((joint) => T.MathUtils.radToDeg(joint.rotation.z))
+    const angles = state?.angles ?? saved
+    robot.setAngles(angles)
+    robot.tool.updateWorldMatrix(true, false)
+    baseInverse.copy(robot.basis.matrixWorld).invert()
+    toolMatrix.multiplyMatrices(baseInverse, robot.tool.matrixWorld)
+    if (shown === 'pick') toolMatrix.multiply(toolOffset.makeTranslation(0, 0, pinchOffset + standoff))
+    toolMatrix.decompose(readPosition, readRotation, readScale)
+    readEuler.setFromQuaternion(readRotation)
+    robot.setAngles(saved)
+    const position = readPosition.toArray().map((value) => value * 1000)
+    const rotation = [readEuler.x, readEuler.y, readEuler.z].map(T.MathUtils.radToDeg)
     return {
       robot_id: 'robot',
-      workspace,
-      frame: robotFrame,
+      workspace: shown,
+      frame: state?.frame ?? robotFrame,
       joints: joints.map(({ id, joint, limit }, index) => ({
-        id: joint, link_id: id, angle_deg: T.MathUtils.radToDeg(pivots[index].rotation.z), limits_deg: [-limit, limit],
+        id: joint, link_id: id, angle_deg: angles[index], limits_deg: [-limit, limit],
       })),
       tcp: {
-        frame: workspace === 'pick' ? 'gripper_tcp' : 'tool0',
+        frame: shown === 'pick' ? 'gripper_tcp' : 'tool0',
         reference_frame: 'robot_base',
         position_mm: position,
         rotation_deg: rotation,
@@ -591,6 +606,21 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
         position: readPosition.toArray().map((value) => round(value * 1000)),
         rotation: [readEuler.x, readEuler.y, readEuler.z].map((value) => round(T.MathUtils.radToDeg(value))),
       }
+    },
+    // Solves the linear segments of taught motion for tool0 (see motion.js). The arm is left as it was.
+    solveLinearMoves(keys) {
+      if (!keys.some((key) => key.motion === 'linear')) return { frames: new Map(), segments: [] }
+      const saved = pivots.map((joint) => T.MathUtils.radToDeg(joint.rotation.z))
+      const result = solveLinearMoves({
+        keys, limits: joints.map(({ limit }) => limit),
+        pose: (angles) => {
+          robot.setAngles(angles)
+          robot.tool.updateWorldMatrix(true, false)
+          return robot.tool.matrixWorld.clone()
+        },
+      })
+      robot.setAngles(saved)
+      return result
     },
     // Joints that put the TCP at { position mm, rotation ° } in base coordinates, from start angles.
     solveTcpTarget(start, target) {

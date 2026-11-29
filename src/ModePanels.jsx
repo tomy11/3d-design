@@ -115,7 +115,9 @@ function TcpJog({ onJog, ready, control, setControl }) {
   )
 }
 
-export function TeachPanels({ pose, setJoint, frame, keys, onSave, onDelete, onSeek, onJog, tcpControl, setTcpControl, ready }) {
+// segments: the solved linear moves ({ from, to, status, frame, short_mm }) for warnings.
+export function TeachPanels({ pose, setJoint, frame, keys, onSave, onDelete, onSeek, onMotion, segments = [], onJog, tcpControl, setTcpControl, ready }) {
+  const failed = segments.filter((segment) => segment.status !== 'linear')
   const frameIsSaved = keys.some((key) => key.frame === frame)
   return (
     <>
@@ -139,13 +141,23 @@ export function TeachPanels({ pose, setJoint, frame, keys, onSave, onDelete, onS
           {keys.length === 0
             ? <p className="mode-copy">Adjust the joints and save a pose. Move the playhead to a different frame and save another pose to play a motion.</p>
             : <ol className="pose-list">
-              {keys.map((key) => (
-                <li key={key.frame} className={key.frame === frame ? 'current' : ''}>
+              {keys.map((key, index) => (
+                <li key={key.frame} className={(key.frame === frame ? 'current ' : '') + (failed.some((segment) => segment.to === key.frame) ? 'failing' : '')}>
                   <button className="pose-seek" onClick={() => onSeek(key.frame)}><strong>F{String(key.frame).padStart(3, '0')}</strong><span>{key.angles.map((angle) => Number(angle.toFixed(1)) + '°').join(' · ')}</span></button>
+                  {index > 0 && <button className={'motion-toggle' + (key.motion === 'linear' ? ' linear' : '')} disabled={!ready}
+                    aria-label={'Reach frame ' + key.frame + ' by ' + (key.motion === 'linear' ? 'a joint move' : 'a straight line')}
+                    title={key.motion === 'linear' ? 'Linear: the TCP moves in a straight line to this pose. Click for a joint move.' : 'Joint: every joint turns evenly to this pose. Click for a straight TCP line.'}
+                    onClick={() => onMotion(key.frame, key.motion === 'linear' ? 'joint' : 'linear')}>{key.motion === 'linear' ? 'Linear' : 'Joint'}</button>}
                   <Button size="icon" variant="ghost" aria-label={'Delete pose at frame ' + key.frame} onClick={() => onDelete(key.frame)}><Trash2 size={14} /></Button>
                 </li>
               ))}
             </ol>}
+          {failed.map((segment) => <p key={segment.to} className="cad-error" role="alert">
+            {'The straight line from F' + String(segment.from).padStart(3, '0') + ' to F' + String(segment.to).padStart(3, '0') + ' ' +
+              (segment.status === 'unreachable' ? 'is out of reach at F' + String(segment.frame).padStart(3, '0') + (segment.short_mm ? ' (' + segment.short_mm + ' mm short)' : '')
+                : 'would flip the arm into another configuration near F' + String(segment.frame).padStart(3, '0')) + ', so it plays as a joint move.'}
+          </p>)}
+          {keys.length > 1 && !failed.length && <p className="mode-copy">Joint moves turn every joint evenly; linear moves keep the TCP on a straight line.</p>}
         </div>
       </section>
     </>

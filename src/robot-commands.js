@@ -14,8 +14,9 @@ export class CommandError extends Error {
 const finite = (value) => typeof value === 'number' && Number.isFinite(value)
 
 // joints: [{ joint: 'J1', limit }]. teachEnd: the last frame of the taught timeline.
-// read() returns { revision, workspace, frame, pose, poseCount, canUndo, canRedo, busy }.
-// effects: { setPose(angles), savePose(frame), undo(), redo(), tcpAt(angles) }; undo and redo
+// read() returns { revision, workspace, frame, pose, poseCount, taught, canUndo, canRedo, busy }.
+// effects: { setPose(angles), savePose(frame, motion), setMotion(frame, motion) -> linear segment or null,
+//   undo(), redo(), tcpAt(angles) }; undo and redo
 // return the label of the change they reverted, or null when there was nothing to revert.
 export function createRobotCommands({ joints, teachEnd, read, effects }) {
   const names = joints.map(({ joint }) => joint)
@@ -61,8 +62,9 @@ export function createRobotCommands({ joints, teachEnd, read, effects }) {
     return poseBody(next)
   }
 
-  // Saves the pose shown in Teach mode as the keyframe at frame (the playhead when omitted).
-  function save_pose({ expected_revision, frame } = {}) {
+  // Saves the pose shown in Teach mode as the keyframe at frame (the playhead when omitted). motion says
+  // how the arm reaches it: 'joint' or 'linear'; when omitted a resaved keyframe keeps its motion.
+  function save_pose({ expected_revision, frame, motion } = {}) {
     checkRevision(expected_revision)
     const state = read()
     if (state.workspace !== 'teach') {
@@ -70,11 +72,31 @@ export function createRobotCommands({ joints, teachEnd, read, effects }) {
     }
     const at = frame ?? state.frame
     if (!Number.isInteger(at) || at < 0 || at > teachEnd) throw fail('INVALID_FRAME', 'frame must be a whole number from 0 to ' + teachEnd + '.')
+    if (motion !== undefined && !['joint', 'linear'].includes(motion)) throw fail('INVALID_MOTION', 'motion must be joint or linear.')
     if (state.busy) throw fail('WORKBENCH_BUSY', 'The workbench is rebuilding. Retry in a moment.')
     const angles = [...state.pose]
-    effects.savePose(at)
+    effects.savePose(at, motion)
     const after = read()
-    return { revision: after.revision, frame: at, pose_count: after.poseCount, joints: names.map((joint, index) => ({ id: joint, angle_deg: angles[index] })) }
+    const saved = after.taught.find((key) => key.frame === at)
+    return { revision: after.revision, frame: at, motion: saved?.motion ?? 'joint', pose_count: after.poseCount, joints: names.map((joint, index) => ({ id: joint, angle_deg: angles[index] })) }
+  }
+
+  // Sets how the arm reaches an existing keyframe. A linear move is solved at once; if the straight
+  // line cannot be followed the reply says where, and the motion plays it as a joint move.
+  function set_keyframe_motion({ expected_revision, frame, motion } = {}) {
+    checkRevision(expected_revision)
+    const state = read()
+    if (!['joint', 'linear'].includes(motion)) throw fail('INVALID_MOTION', 'motion must be joint or linear.')
+    const index = state.taught.findIndex((key) => key.frame === frame)
+    if (index < 0) throw fail('KEYFRAME_NOT_FOUND', 'There is no taught pose at that frame. Read get_robot_pose for the taught frames.')
+    if (index === 0) throw fail('INVALID_FRAME', 'The first pose has nothing before it to move from.')
+    if (state.busy) throw fail('WORKBENCH_BUSY', 'The workbench is rebuilding. Retry in a moment.')
+    const segment = effects.setMotion(frame, motion)
+    const after = read()
+    return {
+      revision: after.revision, frame, motion,
+      ...(segment && { line: { from: segment.from, to: segment.to, status: segment.status, length_mm: segment.length_mm, ...(segment.frame !== undefined && { frame: segment.frame }), ...(segment.short_mm !== undefined && { short_mm: segment.short_mm }) } }),
+    }
   }
 
   function step(direction, { expected_revision } = {}) {
@@ -92,6 +114,7 @@ export function createRobotCommands({ joints, teachEnd, read, effects }) {
   return {
     set_joint_angles,
     save_pose,
+    set_keyframe_motion,
     undo: (args) => step('undo', args),
     redo: (args) => step('redo', args),
   }

@@ -2,6 +2,7 @@ import { adapterFields, validateAdapter } from './adapter-spec.js'
 import { boundingSize } from './part-commands.js'
 import { CommandError } from './robot-commands.js'
 import { describeStep, validateFeatures } from './feature-spec.js'
+import { saveKeyframe } from './motion.js'
 
 // Preview a batch of edits before applying them. preview_changes checks the whole batch, builds
 // what needs building in a job and shows the result without changing the project; apply_changes
@@ -67,10 +68,11 @@ export function planChanges(changes, state, { joints, teachEnd }) {
       if (view.workspace !== 'teach') throw bad('NOT_IN_TEACH_MODE', 'Poses are saved in Teach mode. Put a joint_angles change first.')
       const at = change.frame ?? view.frame
       if (!Number.isInteger(at) || at < 0 || at > teachEnd) throw bad('INVALID_FRAME', 'frame must be a whole number from 0 to ' + teachEnd + '.')
-      taught = [...taught.filter((key) => key.frame !== at), { frame: at, angles: [...pose] }].sort((a, b) => a.frame - b.frame)
+      if (change.motion !== undefined && !['joint', 'linear'].includes(change.motion)) throw bad('INVALID_MOTION', 'motion must be joint or linear.')
+      taught = saveKeyframe(taught, { frame: at, angles: [...pose], motion: change.motion })
       view = { ...view, frame: at, overrides: {} }
       robot = true
-      summary.push('pose saved at frame ' + at)
+      summary.push((change.motion === 'linear' ? 'linear ' : '') + 'pose saved at frame ' + at)
     } else {
       throw bad('INVALID_CHANGES', 'type must be adapter_dimensions, part_steps, joint_angles or save_pose.')
     }
@@ -89,7 +91,7 @@ export function planChanges(changes, state, { joints, teachEnd }) {
 
 // read() returns { revision, workspace, frame, pose, overrides, taught, adapter, busy }.
 // effects: { buildAdapter(dimensions) -> mesh, buildFeatures(spec) -> mesh, show(preview), clear(),
-//   commit(preview) -> label, play(keys), tcpAt(angles) }. Previews are { id, revision, plan, mesh, featureMesh }.
+//   commit(preview) -> label, play(keys), tcpAt(angles), linearMoves(keys) -> segments }. Previews are { id, revision, plan, mesh, featureMesh }.
 export function createChangeCommands({ joints, teachEnd, fps, read, effects, wait = 20000 }) {
   const names = joints.map(({ joint }) => joint)
   const jobs = new Map()
@@ -228,10 +230,15 @@ export function createChangeCommands({ joints, teachEnd, fps, read, effects, wai
     return {
       source: preview_id === undefined ? 'project' : 'preview', revision: read().revision,
       duration_s: teachEnd / fps, fps,
-      keyframes: keys.map((key) => {
+      keyframes: keys.map((key, index) => {
         const tcp = effects.tcpAt(key.angles)
-        return { frame: key.frame, time_s: Math.round(key.frame / fps * 1000) / 1000, joints: Object.fromEntries(names.map((joint, index) => [joint, key.angles[index]])), tcp_position_mm: tcp.position }
+        return {
+          frame: key.frame, time_s: Math.round(key.frame / fps * 1000) / 1000, ...(index > 0 && { motion: key.motion ?? 'joint' }),
+          joints: Object.fromEntries(names.map((joint, index) => [joint, key.angles[index]])), tcp_position_mm: tcp.position,
+        }
       }),
+      // How each linear move went: status linear, or unreachable / flip with the frame, played as a joint move.
+      linear_moves: effects.linearMoves?.(keys) ?? [],
     }
   }
 

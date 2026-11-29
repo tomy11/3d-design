@@ -73,6 +73,12 @@ test('decodeProject reads a feature part, and older projects start from the exam
   assert.equal(decodeProject(JSON.stringify(project({ features: { steps, material: 'pla' } })), context).features.material, 'pla')
 })
 
+test('decodeProject keeps linear moves in the taught timeline and rejects unknown motions', () => {
+  const taught = [{ frame: 0, angles: [0, 0, 0, 0, 0, 0] }, { frame: 60, angles: [1, 0, 0, 0, 0, 0], motion: 'linear' }]
+  assert.equal(decodeProject(JSON.stringify(project({ taught })), context).taught[1].motion, 'linear')
+  assert.throws(() => decodeProject(JSON.stringify(project({ taught: [taught[0], { ...taught[1], motion: 'arc' }] })), context), /taught timeline/)
+})
+
 test('decodeProject rejects malformed projects', () => {
   assert.throws(() => decodeProject(JSON.stringify({ ...project(), version: 2 }), context), /Unsupported/)
   assert.throws(() => decodeProject(JSON.stringify(project({ pose: [9, 0, 0, 0, 0, 0] })), context), /pose/)

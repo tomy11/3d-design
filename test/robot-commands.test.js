@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createRobotCommands } from '../src/robot-commands.js'
 import { createRequestLog } from '../src/mcp-requests.js'
+import { saveKeyframe, setKeyframeMotion } from '../src/motion.js'
 
 const joints = ['J1', 'J2', 'J3', 'J4', 'J5', 'J6'].map((joint, index) => ({ joint, limit: index === 2 ? 160 : 360 }))
 
@@ -14,7 +15,8 @@ function workbench() {
     read: () => ({ ...state, poseCount: state.taught.length, canUndo: state.undo.length > 0, canRedo: state.redo.length > 0 }),
     effects: {
       setPose(angles) { record({ label: 'joint angles', before: { pose: state.pose, workspace: state.workspace }, after: { pose: angles, workspace: 'teach' } }); state.pose = angles; state.workspace = 'teach'; state.frame = 0 },
-      savePose(frame) { const before = state.taught; state.taught = [...before.filter((key) => key.frame !== frame), { frame, angles: state.pose }]; state.frame = frame; record({ label: 'taught pose', before: { taught: before }, after: { taught: state.taught } }) },
+      savePose(frame, motion) { const before = state.taught; state.taught = saveKeyframe(before, { frame, angles: state.pose, motion }); state.frame = frame; record({ label: 'taught pose', before: { taught: before }, after: { taught: state.taught } }) },
+      setMotion(frame, motion) { const before = state.taught; state.taught = setKeyframeMotion(before, frame, motion); record({ label: motion + ' move', before: { taught: before }, after: { taught: state.taught } }); return motion === 'linear' ? { from: 0, to: frame, status: 'unreachable', frame: 20, short_mm: 4.2, length_mm: 300 } : null },
       undo() { const change = state.undo.pop(); state.redo.push(change); Object.assign(state, change.before); state.revision++; return change.label },
       redo() { const change = state.redo.pop(); state.undo.push(change); Object.assign(state, change.after); state.revision++; return change.label },
       tcpAt: (angles) => ({ position: [angles[0], 0, 0], rotation: [0, 0, 0] }),
@@ -107,4 +109,23 @@ test('a failed edit is forgotten, so the same request can be retried', async () 
   await assert.rejects(once('undo', { request_id: 'c' }, () => { if (fail) throw Object.assign(new Error('busy'), { code: 'WORKBENCH_BUSY' }); return { ok: 1 } }), { code: 'WORKBENCH_BUSY' })
   fail = false
   assert.deepEqual(await once('undo', { request_id: 'c' }, () => ({ ok: 1 })), { ok: 1 })
+})
+
+test('save_pose can save a linear move, and set_keyframe_motion switches an existing keyframe', () => {
+  const { state, commands } = workbench()
+  const first = commands.set_joint_angles({ expected_revision: 4, angles: { J1: 10 } })
+  const a = commands.save_pose({ expected_revision: first.revision, frame: 0 })
+  assert.equal(a.motion, 'joint')
+  const moved = commands.set_joint_angles({ expected_revision: a.revision, angles: { J1: 40 } })
+  const b = commands.save_pose({ expected_revision: moved.revision, frame: 60, motion: 'linear' })
+  assert.equal(b.motion, 'linear')
+  assert.equal(state.taught[1].motion, 'linear')
+  assert.throws(() => commands.save_pose({ expected_revision: b.revision, frame: 90, motion: 'arc' }), { code: 'INVALID_MOTION' })
+  const joint = commands.set_keyframe_motion({ expected_revision: b.revision, frame: 60, motion: 'joint' })
+  assert.equal(state.taught[1].motion, undefined)
+  assert.equal(joint.line, undefined)
+  const linear = commands.set_keyframe_motion({ expected_revision: joint.revision, frame: 60, motion: 'linear' })
+  assert.deepEqual(linear.line, { from: 0, to: 60, status: 'unreachable', length_mm: 300, frame: 20, short_mm: 4.2 })
+  assert.throws(() => commands.set_keyframe_motion({ expected_revision: linear.revision, frame: 30, motion: 'linear' }), { code: 'KEYFRAME_NOT_FOUND' })
+  assert.throws(() => commands.set_keyframe_motion({ expected_revision: linear.revision, frame: 0, motion: 'linear' }), { code: 'INVALID_FRAME' })
 })

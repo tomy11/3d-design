@@ -21,6 +21,7 @@ import { createChangeCommands } from './change-commands'
 import { runCad } from './adapter-client'
 import { decodeProject, desktop, openNativeProject, readBrowserProject, saveGlb, saveProject, saveStep, writeExport } from './project-file'
 import { createViewport } from './viewport'
+import { saveKeyframe, setKeyframeMotion } from './motion'
 
 // The trace workbench (image tracing, straightening, mesh tools) loads the first time it is opened.
 const TracePanel = lazy(() => import('./TracePanel').then((module) => ({ default: module.TracePanel })))
@@ -94,6 +95,8 @@ export default function App() {
   const [taught, setTaught] = useState(readTaughtProgram)
   const taughtRef = useRef(taught)
   taughtRef.current = taught
+  // Solved linear moves for each taught keyframe list (see motion.js), kept per list.
+  const linearMoves = useRef(new WeakMap())
   const workspaceRef = useRef(workspace)
   workspaceRef.current = workspace
   const [toolValues, setToolValues] = useState(null)
@@ -141,7 +144,7 @@ export default function App() {
     joints, teachEnd,
     read: () => ({
       revision: editRevision.current, workspace: workspaceRef.current, frame: frameRef.current, pose: poseRef.current,
-      poseCount: taughtRef.current.length, canUndo: history.current.undo.length > 0, canRedo: history.current.redo.length > 0,
+      poseCount: taughtRef.current.length, taught: taughtRef.current, canUndo: history.current.undo.length > 0, canRedo: history.current.redo.length > 0,
       busy: adapterCommands.getSnapshot().building,
     }),
     effects: {
@@ -149,7 +152,8 @@ export default function App() {
         editPose(Object.fromEntries(angles.map((angle, index) => [index, angle])), 'joint angles via MCP', null, 'teach')
         setNotice('Joint angles set via MCP.')
       },
-      savePose: (at) => savePoseAt(at, 'MCP'),
+      savePose: (at, motion) => savePoseAt(at, 'MCP', motion),
+      setMotion: (at, motion) => setMotion(at, motion, 'MCP'),
       undo: () => moveHistory('undo'),
       redo: () => moveHistory('redo'),
       tcpAt: (angles) => viewport.current.tcpAt(angles),
@@ -215,6 +219,7 @@ export default function App() {
     effects: {
       buildAdapter: (dimensions) => runCad('mesh', dimensions),
       buildFeatures: (spec) => runCad('mesh', spec, 'feature'),
+      linearMoves: (keys) => linearMotion(keys)?.segments ?? [],
       tcpAt: (angles) => viewport.current.tcpAt(angles),
       show: showPreview,
       clear: discardPreview,
@@ -240,7 +245,7 @@ export default function App() {
   }))
   const rotateMcpProjectId = useDesktopMcp(ready, {
     get_scene: () => ({ revision: editRevision.current, ...viewport.current.sceneReadout(cadSource) }),
-    get_robot_pose: () => ({ revision: editRevision.current, ...viewport.current.robotPoseReadout() }),
+    get_robot_pose: () => ({ revision: editRevision.current, ...viewport.current.robotPoseReadout({ angles: poseRef.current, frame: frameRef.current, workspace: workspaceRef.current }) }),
     get_body: (args) => args?.id === 'traced-part' ? partCommands.tracedBody() : args?.id === 'feature-part' ? partCommands.readFeaturePart() : adapterCommands.get_body(args),
     set_part_steps: (args) => partCommands.set_part_steps(args),
     build_trace_solid: (args) => partCommands.build_trace_solid(args),
@@ -254,6 +259,7 @@ export default function App() {
     },
     set_joint_angles: (args) => robotCommands.set_joint_angles(args),
     save_pose: (args) => robotCommands.save_pose(args),
+    set_keyframe_motion: (args) => robotCommands.set_keyframe_motion(args),
     undo: (args) => robotCommands.undo(args),
     redo: (args) => robotCommands.redo(args),
     preview_changes: (args) => changeCommands.preview_changes(args),
@@ -277,12 +283,12 @@ export default function App() {
   frameRef.current = frame
   const pose = useMemo(() => {
     if (workspace === 'service') return servicePose
-    return sampleProgram(program, frame).map((angle, index) => overrides[index] ?? angle)
-  }, [workspace, servicePose, program, frame, overrides])
+    return sampleKeys(program, frame).map((angle, index) => overrides[index] ?? angle)
+  }, [workspace, servicePose, program, frame, overrides, ready])
   // What the viewport and Teach panels show: the preview's motion and pose while one is on screen.
   const shownPose = useMemo(() => {
     if (!preview?.plan.view || workspace !== 'teach') return pose
-    return sampleProgram(shownTaught, frame).map((angle, index) => preview.overrides[index] ?? angle)
+    return sampleKeys(shownTaught, frame).map((angle, index) => preview.overrides[index] ?? angle)
   }, [preview, workspace, shownTaught, frame, pose])
   // Any edit to the project makes the preview stale, so it leaves the screen.
   if (preview && preview.revision !== editRevision.current) {
@@ -294,7 +300,7 @@ export default function App() {
     const shown = workspaceRef.current
     if (shown === 'service') return
     const keys = shown === 'teach' ? taughtRef.current : shown === 'pick' ? pickKeys : keyframes
-    poseRef.current = sampleProgram(keys, frameRef.current).map((angle, index) => overridesRef.current[index] ?? angle)
+    poseRef.current = sampleKeys(keys, frameRef.current).map((angle, index) => overridesRef.current[index] ?? angle)
   }
   poseRef.current = pose
   dragTcpRef.current = dragTcp
@@ -307,11 +313,27 @@ export default function App() {
     return mesh
   }
 
+  // The linear moves of a taught keyframe list, solved once per list. Null when there are none.
+  function linearMotion(keys) {
+    if (!keys.some((key) => key.motion === 'linear') || !viewport.current) return null
+    let solved = linearMoves.current.get(keys)
+    if (!solved) {
+      solved = viewport.current.solveLinearMoves(keys)
+      linearMoves.current.set(keys, solved)
+    }
+    return solved
+  }
+
+  // A program's pose at a frame: on the straight line inside linear moves, interpolated otherwise.
+  function sampleKeys(keys, frame) {
+    return linearMotion(keys)?.frames.get(frame) ?? sampleProgram(keys, frame)
+  }
+
   // The project pose in a given view, computed without waiting for a render.
   function projectPoseAt({ workspace: shown, frame: at, overrides: extra }) {
     if (shown === 'service') return servicePose
     const keys = shown === 'teach' ? taughtRef.current : shown === 'pick' ? pickKeys : keyframes
-    return sampleProgram(keys, at).map((angle, index) => extra[index] ?? angle)
+    return sampleKeys(keys, at).map((angle, index) => extra[index] ?? angle)
   }
 
   // Shows a ready preview: Teach mode for robot changes, CAD mode for adapter-only changes.
@@ -672,11 +694,10 @@ export default function App() {
   }
 
   // Saves the shown pose as the keyframe at frame and moves the playhead there, so the arm stays put.
-  function savePoseAt(at, via = '') {
+  function savePoseAt(at, via = '', motion) {
     setPlaying(false)
     const before = taughtRef.current
-    const entry = { frame: at, angles: [...poseRef.current] }
-    const next = [...before.filter((key) => key.frame !== at), entry].sort((a, b) => a.frame - b.frame)
+    const next = saveKeyframe(before, { frame: at, angles: [...poseRef.current], motion })
     // Undo also puts back the pose that was shown before saving, not only the keyframes.
     const shown = { workspace: workspaceRef.current, frame: frameRef.current, overrides: overridesRef.current }
     recordChange({ type: 'taught', label: 'taught pose', before, after: next, shown: { before: shown, after: { ...shown, frame: at, overrides: {} } } })
@@ -692,6 +713,21 @@ export default function App() {
 
   function savePose() {
     savePoseAt(frame)
+  }
+
+  // Sets how the arm reaches the keyframe at a frame: a joint move or a straight TCP line.
+  function setMotion(at, motion, via = '') {
+    const before = taughtRef.current
+    const next = setKeyframeMotion(before, at, motion)
+    recordChange({ type: 'taught', label: motion + ' move', before, after: next })
+    taughtRef.current = next
+    setTaught(next)
+    persistTaughtProgram(next)
+    const solved = linearMotion(next)?.segments.find((segment) => segment.to === at)
+    setNotice(solved && solved.status !== 'linear'
+      ? 'The straight line to frame ' + at + ' is not reachable, so it plays as a joint move.'
+      : 'Frame ' + at + ' is reached by a ' + motion + ' move' + (via ? ' via ' + via : '') + '.')
+    return solved ?? null
   }
 
   function deletePose(at) {
@@ -966,7 +1002,7 @@ export default function App() {
       pick: workspace === 'pick',
       clipName: workspace === 'teach' ? 'Taught UR10e motion' : workspace === 'pick' ? 'UR10e pick and place' : 'UR10e motion preview',
       duration,
-      sample: (at) => sampleProgram(program, at),
+      sample: (at) => sampleKeys(program, at),
     })
     return { ...scene, seconds: workspace === 'service' ? 0 : duration / fps }
   }
@@ -1106,7 +1142,7 @@ export default function App() {
             {!lowerDockVisible ? null : workspace === 'service' ? <ServiceFooter joint={serviceJoint} /> : <Timeline frame={frame} playing={playing} setFrame={seek}
               setPlaying={(value) => value ? togglePlayback() : setPlaying(false)} lastFrame={lastFrame} canPlay={canPlay}
               trackName={workspace === 'teach' ? 'Taught poses' : workspace === 'pick' ? 'Pick & place' : 'Joint motion'}
-              markers={workspace === 'teach' ? shownTaught.map((key) => ({ ...key, name: 'Saved pose' })) : program}
+              markers={workspace === 'teach' ? shownTaught.map((key) => ({ ...key, name: key.motion === 'linear' ? 'Linear move' : 'Saved pose' })) : program}
             />}
           </div>
 
@@ -1143,7 +1179,7 @@ export default function App() {
             </div>}
             {(workspace === 'teach' || workspace === 'pick') && <ToolFrame values={toolValues} axes={showAxes} setAxes={setShowAxes} pick={workspace === 'pick'}
               onTarget={workspace === 'teach' && ready && !preview ? moveTcp : null} />}
-            {workspace === 'teach' && <TeachPanels pose={shownPose} setJoint={setJoint} frame={frame} ready={ready && !preview} onJog={jogTcp} tcpControl={tcpControl} setTcpControl={setTcpControl} keys={shownTaught} onSeek={(at) => { setPlaying(false); seek(at) }} onSave={savePose} onDelete={deletePose} />}
+            {workspace === 'teach' && <TeachPanels pose={shownPose} setJoint={setJoint} frame={frame} ready={ready && !preview} onJog={jogTcp} tcpControl={tcpControl} setTcpControl={setTcpControl} keys={shownTaught} onSeek={(at) => { setPlaying(false); seek(at) }} onSave={savePose} onDelete={deletePose} onMotion={(at, motion) => setMotion(at, motion)} segments={workspace === 'teach' ? linearMotion(shownTaught)?.segments ?? [] : []} />}
             {workspace === 'pick' && <PickPanel frame={frame} seek={(at) => { setPlaying(false); seek(at) }}
               mount={toolMount} onMount={setToolMount} retarget={retarget} onRetarget={setRetarget} clearance={clearance} />}
             {workspace === 'service' && <ServicePanels joint={serviceJoint} setJoint={setServiceJoint} separation={separation} setSeparation={setSeparation}

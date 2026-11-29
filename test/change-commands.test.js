@@ -172,3 +172,16 @@ test('invalid or failing part steps are refused before anything is shown', async
   assert.match(job.error.message, /^Step 2/)
   assert.equal(failing.screen.preview, null)
 })
+
+test('a save_pose change can make a linear move, and preview_motion reports it', async () => {
+  const { commands } = workbench()
+  const preview = await commands.preview_changes({ expected_revision: 7, changes: [
+    { type: 'joint_angles', angles: { J1: 0 } }, { type: 'save_pose', frame: 0 },
+    { type: 'joint_angles', angles: { J1: 30 } }, { type: 'save_pose', frame: 90, motion: 'linear' },
+  ] })
+  assert.equal(preview.status, 'ready')
+  assert.match(preview.changes[3], /^linear pose saved/)
+  const motion = commands.preview_motion({ preview_id: preview.preview_id })
+  assert.deepEqual(motion.keyframes.map((key) => key.motion), [undefined, 'linear'])
+  await assert.rejects(commands.preview_changes({ expected_revision: 7, changes: [{ type: 'joint_angles', angles: { J1: 1 } }, { type: 'save_pose', motion: 'arc' }] }), { code: 'INVALID_MOTION' })
+})

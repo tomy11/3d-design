@@ -79,7 +79,8 @@ export function decodeProject(source, { modes, parts, joints }) {
     grid, wireframe, snap, section, showAxes, explosion, service } = document
   clause(modes.includes(workspace) && integer(frame, 0, workspace === 'pick' ? 240 : 120) && validAngles(pose), 'Invalid workspace or pose.')
   clause(Array.isArray(taught) && taught.length <= 121 && taught.every((key, index) =>
-    integer(key?.frame, 0, 120) && validAngles(key.angles) && (!index || key.frame > taught[index - 1].frame)), 'Invalid taught timeline.')
+    integer(key?.frame, 0, 120) && validAngles(key.angles) && [undefined, 'joint', 'linear'].includes(key.motion) &&
+    (!index || key.frame > taught[index - 1].frame)), 'Invalid taught timeline.')
   clause(!validateAdapter(adapter), 'The project has invalid adapter dimensions.')
   clause(id(selected, parts) && id(isolated, parts) && ids(hidden, parts) && ids(expanded, parts), 'Invalid scene hierarchy.')
   clause(transforms && !Array.isArray(transforms) && typeof transforms === 'object' && Object.entries(transforms).every(([key, value]) =>

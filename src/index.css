@@ -285,6 +285,9 @@ input[type="range"] { width: 100%; accent-color: var(--accent); cursor: ew-resiz
 .part-properties dd { margin: 1px 0 0; color: #e5edff; font: 600 13px var(--mono); }
 .part-properties label { display: grid; gap: 5px; color: #c8d4e9; font-size: 12px; font-weight: 590; }
 .part-properties select { height: 32px; padding-inline: 6px; border: 1px solid #3a465b; border-radius: 5px; background: #141924; color: var(--text); font-size: 13px; }
+.pose-list li > .motion-toggle { flex-shrink: 0; height: 22px; margin-right: 2px; padding: 0 6px; border: 1px solid #3a465b; border-radius: 4px; background: #141924; color: var(--subtle); font: 600 10px var(--mono); }
+.pose-list li > .motion-toggle.linear { border-color: #5a7fd0; background: #1d2b49; color: #c9d8ff; }
+.pose-list li.failing { box-shadow: inset 3px 0 0 #e0687c; }
 .cad-error { font-size: 13px; background: #492832; color: #ffc8d0; border-radius: 5px; padding: 7px 9px; }
 .workbench-tools, .section-controls { display: grid; gap: 9px; }
 .measurement-result { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 7px 8px; border: 1px solid var(--selected-line); background: var(--selected); border-radius: 5px; }

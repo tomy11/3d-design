@@ -24,7 +24,7 @@ export function readTaughtProgram() {
       Number.isInteger(key?.frame) && key.frame >= 0 && key.frame <= teachEnd &&
       Array.isArray(key.angles) && key.angles.length === joints.length &&
       key.angles.every((angle, index) => Number.isFinite(angle) && Math.abs(angle) <= joints[index].limit)
-    ).map((key) => [key.frame, { frame: key.frame, angles: key.angles }])).values()].sort((a, b) => a.frame - b.frame)
+    ).map((key) => [key.frame, { frame: key.frame, angles: key.angles, ...(key.motion === 'linear' ? { motion: 'linear' } : {}) }])).values()].sort((a, b) => a.frame - b.frame)
   } catch {
     return []
   }
