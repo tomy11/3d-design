@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowDown, ArrowUp, Box, Copy, Cylinder, Download, FlipHorizontal2, Layers, PenLine, Plus, RotateCcw, Square, Squircle, Trash2, CircleDot } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { bodyTypes, defaultMaterial, describeStep, edgeSelections, featureLabels, holeCentres, materials, modifierTypes, newFeatureStep, nextFeatureId, partProperties, sketchPlanes, validateFeatures } from './feature-spec'
+import { bodyTypes, defaultMaterial, describeStep, holeFaces, edgeSelections, featureLabels, holeCentres, materials, modifierTypes, newFeatureStep, nextFeatureId, partProperties, sketchPlanes, validateFeatures } from './feature-spec'
 
 const addable = [
   { type: 'box', icon: Box },
@@ -109,7 +109,7 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
   function choice(label, path, options) {
     return <label key={path.join('.')}>
       <span>{label}</span>
-      <select value={get(draft, path)} disabled={disabled} onChange={(event) => setDraft(set(draft, path, event.target.value))}>
+      <select value={get(draft, path) ?? Object.keys(options)[0]} disabled={disabled} onChange={(event) => setDraft(set(draft, path, event.target.value))}>
         {Object.entries(options).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
       </select>
     </label>
@@ -186,8 +186,10 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
               onChange={(event) => setDraft({ ...draft, depth: event.target.checked ? null : 5 })} /> Through</label>
           </span>
         </label>
-        {number('Centre X', ['at', 0])}
-        {number('Centre Y', ['at', 1])}
+        {choice('From face', ['face'], Object.fromEntries(Object.entries(holeFaces).map(([id, { label }]) => [id, label])))}
+        <span />
+        {number('Centre ' + 'XYZ'[holeFaces[draft.face ?? 'top'].plane[0]], ['at', 0])}
+        {number('Centre ' + 'XYZ'[holeFaces[draft.face ?? 'top'].plane[1]], ['at', 1])}
         <label><span>Pattern</span>
           <select value={pattern.kind} disabled={disabled} onChange={(event) => {
             const kind = event.target.value
@@ -288,7 +290,7 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
           <div className="cad-dimensions">{fields()}</div>
           {step.type === 'pattern' && <p className="mode-copy">Copies the chosen body and adds or cuts each copy the way that body does.</p>}
           {step.type === 'edge' && <p className="mode-copy">Top and bottom edges lie in the highest and lowest flat faces of the part so far.</p>}
-          {step.type === 'hole' && <p className="mode-copy">Cuts {holeCentres(step).length === 1 ? 'one hole' : holeCentres(step).length + ' holes'} down from the top of the part so far.</p>}
+          {step.type === 'hole' && <p className="mode-copy">Cuts {holeCentres(step).length === 1 ? 'one hole' : holeCentres(step).length + ' holes'} into the part so far from its {(step.face ?? 'top')} face; depth counts from that face.</p>}
           {(draftProblem || error) && <p className="cad-error" role="alert">{draftProblem?.message ?? error}</p>}
           <div className="cad-buttons">
             <Button type="submit" disabled={!changed || Boolean(draftProblem) || disabled}>{building ? 'Building…' : 'Apply step'}</Button>

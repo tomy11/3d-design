@@ -10,8 +10,12 @@
 //             height along Z) or YZ (pushed along X, width along Y, height along Z). A negative distance
 //             pushes the other way. profile is
 //             { shape: 'rect', width, height } | { shape: 'circle', diameter } | { shape: 'polygon', points }
-// A hole step cuts down from the top of the part so far:
-//   hole      { diameter, depth, at: [x, y], pattern }       depth null cuts through; pattern is
+// A hole step cuts into the part so far from one of its faces:
+//   hole      { diameter, depth, at: [u, v], pattern, face }  face is top (default, cuts along -Z),
+//             bottom (+Z), front (the -Y side, cuts along +Y), back (-Y), left (the -X side, +X) or
+//             right (-X); depth is measured from that face of the part's bounding box and null cuts
+//             through. at is [x, y] on top and bottom, [x, z] on front and back, [y, z] on left and right.
+//             pattern is
 //             { kind: 'single' } | { kind: 'circle', count, diameter } | { kind: 'grid', count: [nx, ny], spacing: [dx, dy] }
 // An edge step rounds or bevels edges of the part so far:
 //   edge      { kind: 'fillet' | 'chamfer', distance, edges }  distance is the fillet radius or the
@@ -30,6 +34,15 @@ export const bodyTypes = ['box', 'cylinder', 'extrude']
 export const edgeSelections = { all: 'All edges', top: 'Top edges', bottom: 'Bottom edges', vertical: 'Vertical edges' }
 const edgeLimit = [0.1, 100]
 export const sketchPlanes = { XY: 'XY (top)', XZ: 'XZ (front)', YZ: 'YZ (side)' }
+// Hole faces: the axis the hole runs along, which side of the part it starts from, and its [u, v] axes.
+export const holeFaces = {
+  top: { label: 'Top (+Z)', axis: 2, side: 1, plane: [0, 1] },
+  bottom: { label: 'Bottom (−Z)', axis: 2, side: -1, plane: [0, 1] },
+  front: { label: 'Front (−Y)', axis: 1, side: -1, plane: [0, 2] },
+  back: { label: 'Back (+Y)', axis: 1, side: 1, plane: [0, 2] },
+  left: { label: 'Left (−X)', axis: 0, side: -1, plane: [1, 2] },
+  right: { label: 'Right (+X)', axis: 0, side: 1, plane: [1, 2] },
+}
 // Densities in g/cm³.
 export const materials = {
   aluminium: { label: 'Aluminium 6061', density: 2.7 },
@@ -130,7 +143,8 @@ function stepProblem(step, index, earlier = []) {
     if (index === 0) return 'a hole needs a body before it.'
     if (!size(step.diameter)) return 'diameter must be between 0.1 and 2000 mm.'
     if (step.depth !== null && !size(step.depth)) return 'depth must be a size in mm, or null to cut through.'
-    if (!vector(step.at, 2, place)) return 'at must be [x, y] in mm.'
+    if (step.face !== undefined && !(step.face in holeFaces)) return 'face must be top, bottom, front, back, left or right.'
+    if (!vector(step.at, 2, place)) return 'at must be a position [u, v] on the face in mm.'
     const pattern = step.pattern
     if (pattern?.kind === 'circle') {
       if (!count(pattern.count, featureLimits.holes) || !size(pattern.diameter)) return 'a circle pattern needs a hole count and a pattern diameter.'
@@ -199,7 +213,7 @@ export function describeStep(step) {
   if (step.type === 'mirror') return (step.source === 'part' ? 'whole part' : step.source) + ' across ' + step.plane + (step.offset ? ' at ' + mm(step.offset) : '')
   if (step.type === 'edge') return (step.kind === 'fillet' ? 'R' + mm(step.distance) + ' round' : mm(step.distance) + ' mm chamfer') + ', ' + edgeSelections[step.edges].toLowerCase()
   const holes = holeCentres(step).length
-  return (holes > 1 ? holes + ' × ' : '') + 'Ø' + mm(step.diameter) + ' ' + (step.depth === null ? 'through' : mm(step.depth) + ' deep')
+  return (holes > 1 ? holes + ' × ' : '') + 'Ø' + mm(step.diameter) + ' ' + (step.depth === null ? 'through' : mm(step.depth) + ' deep') + (step.face && step.face !== 'top' ? ' from ' + step.face : '')
 }
 
 // Mass and the rest of a built part's properties. stats: { volume (mm³), area (mm²), size (mm) }.
@@ -220,4 +234,27 @@ export function patternCopies(step) {
     const gap = step.angle >= 360 ? 360 / step.count : step.angle / (step.count - 1)
     return { turn: gap * n }
   })
+}
+
+// Where a hole step's cylinders start and which way they run: [{ base: [x, y, z], direction }] and
+// the length, for a part whose bounding box is [[minX, minY, minZ], [maxX, maxY, maxZ]].
+export function holeCuts(step, bounds) {
+  const { axis, side, plane } = holeFaces[step.face ?? 'top']
+  const [low, high] = bounds
+  const face = side > 0 ? high[axis] : low[axis]
+  // Each cut starts 1 mm outside the face and runs into the part.
+  const start = face + side
+  const length = step.depth === null ? high[axis] - low[axis] + 2 : step.depth + 1
+  const direction = [0, 0, 0]
+  direction[axis] = -side
+  return {
+    length,
+    cuts: holeCentres(step).map(([u, v]) => {
+      const base = [0, 0, 0]
+      base[plane[0]] = u
+      base[plane[1]] = v
+      base[axis] = start
+      return { base, direction }
+    }),
+  }
 }

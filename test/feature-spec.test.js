@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { describeStep, featureDefaults, holeCentres, newFeatureStep, nextFeatureId, partProperties, patternCopies, validateFeatures } from '../src/feature-spec.js'
+import { describeStep, featureDefaults, holeCentres, holeCuts, newFeatureStep, nextFeatureId, partProperties, patternCopies, validateFeatures } from '../src/feature-spec.js'
 
 const box = { id: 's1', type: 'box', op: 'new', size: [10, 10, 10], at: [0, 0, 0] }
 const withStep = (step) => ({ steps: [box, { id: 's2', ...step }] })
@@ -101,4 +101,17 @@ test('patternCopies spaces copies in a line, evenly around a full turn, or acros
   assert.deepEqual(patternCopies({ kind: 'linear', count: 3, spacing: [10, 0, 5] }), [{ move: [10, 0, 5] }, { move: [20, 0, 10] }])
   assert.deepEqual(patternCopies({ kind: 'circular', count: 4, angle: 360 }), [{ turn: 90 }, { turn: 180 }, { turn: 270 }])
   assert.deepEqual(patternCopies({ kind: 'circular', count: 3, angle: 90 }), [{ turn: 45 }, { turn: 90 }])
+})
+
+test('holes can start from any face of the part, measured from that face', () => {
+  const bounds = [[-45, -30, 0], [45, 30, 24]]
+  const hole = { type: 'hole', diameter: 4, depth: 20, at: [10, 5], pattern: { kind: 'single' } }
+  assert.deepEqual(holeCuts(hole, bounds), { length: 21, cuts: [{ base: [10, 5, 25], direction: [0, 0, -1] }] })
+  assert.deepEqual(holeCuts({ ...hole, face: 'bottom' }, bounds).cuts[0], { base: [10, 5, -1], direction: [0, 0, 1] })
+  assert.deepEqual(holeCuts({ ...hole, face: 'front' }, bounds).cuts[0], { base: [10, -31, 5], direction: [0, 1, 0] })
+  assert.deepEqual(holeCuts({ ...hole, face: 'right', depth: null }, bounds), { length: 92, cuts: [{ base: [46, 10, 5], direction: [-1, 0, 0] }] })
+  assert.equal(validateFeatures(withStep({ ...hole, face: 'left' })), null)
+  assert.match(validateFeatures(withStep({ ...hole, face: 'inside' })).message, /face must be/)
+  assert.equal(describeStep({ ...hole, face: 'front' }), 'Ø4 20 deep from front')
+  assert.equal(describeStep(hole), 'Ø4 20 deep')
 })

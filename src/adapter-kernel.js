@@ -3,7 +3,7 @@ import initCascade from 'replicad-opencascadejs'
 import cascadeWasm from 'replicad-opencascadejs/wasm?url'
 import { validateAdapter } from './adapter-spec'
 import { clipToAxis, validateTrace } from './trace-spec'
-import { featureLabels, holeCentres, patternCopies, validateFeatures } from './feature-spec'
+import { featureLabels, holeCuts, patternCopies, validateFeatures } from './feature-spec'
 
 let startup
 function init() {
@@ -192,12 +192,10 @@ function featureBody(step) {
   return sketch.sketchOnPlane(plane, [x, y, z]).extrude(Math.abs(distance), { extrusionDirection: along })
 }
 
-// Holes cut down from the top of the part so far; a through hole overshoots the bottom by 1 mm.
+// Holes cut into the part so far from the chosen face of its bounding box (see holeCuts).
 function cutHoles(solid, step) {
-  const [[, , bottom], [, , top]] = solid.boundingBox.bounds
-  const start = step.depth === null ? bottom - 1 : top - step.depth
-  const length = top + 1 - start
-  for (const [x, y] of holeCentres(step)) solid = combine(solid, makeCylinder(step.diameter / 2, length, [x, y, start]), 'cut')
+  const { length, cuts } = holeCuts(step, solid.boundingBox.bounds)
+  for (const { base, direction } of cuts) solid = combine(solid, makeCylinder(step.diameter / 2, length, base, direction), 'cut')
   return solid
 }
 

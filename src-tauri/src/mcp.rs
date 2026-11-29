@@ -464,7 +464,7 @@ fn part_steps_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
                 "id": { "type": "string", "description": "Stable step ID such as s1." },
                 "type": { "enum": ["box", "cylinder", "extrude", "hole", "edge", "pattern", "mirror"] },
                 "op": { "enum": ["new", "fuse", "cut", "intersect"], "description": "Body steps: how the body combines with the part so far." },
-                "at": { "type": "array", "items": { "type": "number" }, "description": "Body steps: [x, y, z]; a box is centred on x, y with its bottom at z, a cylinder's base is at at, an extrude sketches on the XY plane at z. Hole steps: [x, y]." },
+                "at": { "type": "array", "items": { "type": "number" }, "description": "Body steps: [x, y, z]; a box is centred on x, y with its bottom at z, a cylinder's base is at at, an extrude sketch is centred on at. Hole steps: [u, v] on the hole's face." },
                 "size": { "type": "array", "items": { "type": "number" }, "description": "box: [x, y, z]." },
                 "diameter": { "type": "number", "description": "cylinder and hole diameter." },
                 "height": { "type": "number", "description": "cylinder height." },
@@ -480,7 +480,8 @@ fn part_steps_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
                 "angle": { "type": "number", "description": "circular pattern: total angle in degrees; 360 spaces copies evenly." },
                 "offset": { "type": "number", "description": "mirror: position of the mirror plane along its normal in mm." },
                 "edges": { "enum": ["all", "top", "bottom", "vertical"], "description": "edge: which edges of the part so far; top and bottom are in its highest and lowest XY plane, vertical are parallel to Z." },
-                "depth": { "type": ["number", "null"], "description": "hole depth from the top of the part so far; null cuts through." },
+                "depth": { "type": ["number", "null"], "description": "hole depth from its face of the part so far; null cuts through." },
+                "face": { "enum": ["top", "bottom", "front", "back", "left", "right"], "description": "hole: the face it starts from. top (default) cuts along -Z, bottom +Z, front (the -Y side) +Y, back -Y, left (the -X side) +X, right -X. at is [x, y] on top and bottom, [x, z] on front and back, [y, z] on left and right." },
                 "pattern": { "type": "object", "description": "hole: {kind: single}, {kind: circle, count, diameter} or {kind: grid, count: [nx, ny], spacing: [dx, dy]}." }
             }
         }
