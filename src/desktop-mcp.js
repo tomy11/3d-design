@@ -1,20 +1,28 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
-import { desktop } from './project-file'
+import { desktop } from './project-file.js'
+import { createRequestLog } from './mcp-requests.js'
 
 function newProjectId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-export function useDesktopMcp(ready, commands, setNotice, readWorkbench) {
-  const projectId = useRef(null)
-  const read = useRef(readWorkbench)
+// Tools that change the project: they must name the open project and may carry a request_id.
+const edits = new Set(['set_adapter_dimensions', 'set_joint_angles', 'save_pose', 'undo', 'redo'])
 
-  useLayoutEffect(() => { read.current = readWorkbench }, [readWorkbench])
+// tools maps each MCP tool name to a function of its arguments. It is read at call time, so it
+// always sees the workbench's latest state. revision() is the project revision for conflicts.
+export function useDesktopMcp(ready, tools, revision) {
+  const projectId = useRef(null)
+  const latest = useRef({ tools, revision })
+  const requests = useRef(null)
+
+  useLayoutEffect(() => { latest.current = { tools, revision } }, [tools, revision])
 
   useEffect(() => {
     if (!desktop || !ready) return
     let active = true
     projectId.current ??= newProjectId()
+    requests.current ??= createRequestLog()
 
     async function connect() {
       const { Channel, invoke } = await import('@tauri-apps/api/core')
@@ -24,23 +32,20 @@ export function useDesktopMcp(ready, commands, setNotice, readWorkbench) {
         try {
           if (!active) throw new Error('The workbench is reloading.')
           const currentProject = projectId.current
-          const args = call.arguments
+          const { name, arguments: args = {} } = call
+          const run = latest.current.tools[name]
+          if (!run) throw Object.assign(new Error('Unknown Assembly Lab tool.'), { code: 'UNKNOWN_TOOL' })
           let body
-          if (call.name === 'get_body') {
-            body = commands.get_body(args)
-          } else if (call.name === 'get_scene' || call.name === 'get_robot_pose') {
-            body = read.current[call.name]()
-          } else if (call.name === 'set_adapter_dimensions') {
-            const { revision } = commands.getSnapshot()
+          if (edits.has(name)) {
             if (args.project_id !== currentProject) {
-              throw Object.assign(new Error('The active project has changed. Call get_body before editing.'), {
-                code: 'PROJECT_CONFLICT', revision,
+              throw Object.assign(new Error('The active project has changed. Read it again before editing.'), {
+                code: 'PROJECT_CONFLICT', revision: latest.current.revision(name),
               })
             }
-            body = await commands.set_adapter_dimensions(args)
-            if (body.revision !== revision) setNotice('Flange adapter dimensions updated via MCP.')
+            const { project_id: _project, request_id: _request, ...rest } = args
+            body = await requests.current(name, args, () => latest.current.tools[name](rest))
           } else {
-            throw new Error('Unknown Assembly Lab tool.')
+            body = await run(args)
           }
           reply = { status: 'ok', data: { project_id: currentProject, ...body } }
         } catch (error) {
@@ -56,9 +61,12 @@ export function useDesktopMcp(ready, commands, setNotice, readWorkbench) {
     }
     connect().catch(console.error)
     return () => { active = false }
-  }, [ready, commands, setNotice])
+  }, [ready])
 
+  // Opening another project gives it a new ID, so edits aimed at the old one are refused.
   return () => {
-    if (desktop) projectId.current = newProjectId()
+    if (!desktop) return
+    projectId.current = newProjectId()
+    requests.current = createRequestLog()
   }
 }

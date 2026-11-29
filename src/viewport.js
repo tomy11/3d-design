@@ -574,6 +574,21 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
     focus,
     toolReadout,
     robotPoseReadout,
+    // tool0 in base coordinates ({ position mm, rotation ° }) for some joint angles. The arm is left as it was.
+    tcpAt(angles) {
+      const saved = pivots.map((joint) => T.MathUtils.radToDeg(joint.rotation.z))
+      robot.setAngles(angles)
+      robot.tool.updateWorldMatrix(true, false)
+      baseInverse.copy(robot.basis.matrixWorld).invert()
+      toolMatrix.multiplyMatrices(baseInverse, robot.tool.matrixWorld).decompose(readPosition, readRotation, readScale)
+      readEuler.setFromQuaternion(readRotation)
+      robot.setAngles(saved)
+      const round = (value) => Math.round(value * 1000) / 1000
+      return {
+        position: readPosition.toArray().map((value) => round(value * 1000)),
+        rotation: [readEuler.x, readEuler.y, readEuler.z].map((value) => round(T.MathUtils.radToDeg(value))),
+      }
+    },
     // Joints that put the TCP at { position mm, rotation ° } in base coordinates, from start angles.
     solveTcpTarget(start, target) {
       return solveTcp(start, tcpMatrix(target))

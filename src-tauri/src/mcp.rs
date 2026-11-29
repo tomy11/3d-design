@@ -257,6 +257,69 @@ struct EditArgs {
     expected_revision: u64,
     #[schemars(schema_with = "dimension_patch_schema")]
     dimensions: Value,
+    #[schemars(description = REQUEST_ID)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+}
+
+const REQUEST_ID: &str = "Optional client-chosen ID, unique per edit. Resending the same ID with the same arguments returns the first result instead of editing twice.";
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct JointArgs {
+    #[schemars(description = "Project session ID returned by get_robot_pose.")]
+    project_id: String,
+    #[schemars(description = "Current project revision returned by get_robot_pose.")]
+    expected_revision: u64,
+    #[schemars(schema_with = "joint_patch_schema")]
+    angles: Value,
+    #[schemars(description = REQUEST_ID)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+}
+
+fn joint_patch_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "description": "Send only the joints to change, in degrees within the limits that get_robot_pose reports.",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+            "J1": { "type": "number", "description": "Shoulder pan" },
+            "J2": { "type": "number", "description": "Shoulder lift" },
+            "J3": { "type": "number", "description": "Elbow" },
+            "J4": { "type": "number", "description": "Wrist 1" },
+            "J5": { "type": "number", "description": "Wrist 2" },
+            "J6": { "type": "number", "description": "Wrist 3" }
+        }
+    })
+}
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SavePoseArgs {
+    #[schemars(description = "Project session ID returned by get_robot_pose.")]
+    project_id: String,
+    #[schemars(description = "Current project revision returned by get_robot_pose.")]
+    expected_revision: u64,
+    #[schemars(description = "Timeline frame from 0 to 120 at 30 FPS. Defaults to the playhead.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frame: Option<u32>,
+    #[schemars(description = REQUEST_ID)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HistoryArgs {
+    #[schemars(description = "Project session ID returned by get_robot_pose or get_scene.")]
+    project_id: String,
+    #[schemars(description = "Current project revision returned by get_robot_pose or get_scene.")]
+    expected_revision: u64,
+    #[schemars(description = REQUEST_ID)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
 }
 
 fn dimension_patch_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -318,6 +381,38 @@ impl AssemblyLab {
     ) -> CallToolResult {
         call_tool("set_adapter_dimensions", json!(args)).await
     }
+
+    #[tool(
+        description = "Move the simulated UR10e to joint angles in Teach mode, opening Teach mode if needed. Read get_robot_pose first, then pass its project_id and revision with only the joints to change. Returns the angles applied and the resulting tool0 pose. One Undo step.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    async fn set_joint_angles(&self, Parameters(args): Parameters<JointArgs>) -> CallToolResult {
+        call_tool("set_joint_angles", json!(args)).await
+    }
+
+    #[tool(
+        description = "Save the pose shown in Teach mode as the taught keyframe at a timeline frame, replacing any keyframe already there, and move the playhead to it. Taught motion plays between keyframes. One Undo step.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    async fn save_pose(&self, Parameters(args): Parameters<SavePoseArgs>) -> CallToolResult {
+        call_tool("save_pose", json!(args)).await
+    }
+
+    #[tool(
+        description = "Undo the latest edit in the open project, whether it was made in the workbench or through MCP. Returns what was undone and the new revision.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    async fn undo(&self, Parameters(args): Parameters<HistoryArgs>) -> CallToolResult {
+        call_tool("undo", json!(args)).await
+    }
+
+    #[tool(
+        description = "Redo the latest undone edit in the open project. Returns what was redone and the new revision.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    async fn redo(&self, Parameters(args): Parameters<HistoryArgs>) -> CallToolResult {
+        call_tool("redo", json!(args)).await
+    }
 }
 
 async fn call_tool(name: &str, arguments: Value) -> CallToolResult {
@@ -334,7 +429,7 @@ async fn call_tool(name: &str, arguments: Value) -> CallToolResult {
 
 #[tool_handler(
     name = "assembly-lab",
-    instructions = "Open the Assembly Lab desktop workbench before calling these tools. Read get_body before editing."
+    instructions = "Open the Assembly Lab desktop workbench before calling these tools. Read before editing: get_body for the adapter, get_robot_pose for joints, poses, undo and redo. Pass the project_id and revision you read, and read again after REVISION_CONFLICT. Give each edit a new request_id so a retry after a timeout cannot apply it twice."
 )]
 impl ServerHandler for AssemblyLab {}
 

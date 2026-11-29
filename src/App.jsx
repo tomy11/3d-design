@@ -12,6 +12,7 @@ import { IconButton, Inspector, SceneTree, Timeline, parts, visibleParts } from 
 import { useTraceWorkbench } from './useTraceWorkbench'
 import { createAdapterCommands } from './adapter-commands'
 import { useDesktopMcp } from './desktop-mcp'
+import { createRobotCommands } from './robot-commands'
 import { runCad } from './adapter-client'
 import { decodeProject, desktop, openNativeProject, readBrowserProject, saveProject, saveStep } from './project-file'
 import { createViewport } from './viewport'
@@ -76,6 +77,10 @@ export default function App() {
   const [isolated, setIsolated] = useState(null)
   const [workspace, setWorkspace] = useState('inspect')
   const [taught, setTaught] = useState(readTaughtProgram)
+  const taughtRef = useRef(taught)
+  taughtRef.current = taught
+  const workspaceRef = useRef(workspace)
+  workspaceRef.current = workspace
   const [toolValues, setToolValues] = useState(null)
   // Pick & Place can mount the current CAD part on the flange and check the program for collisions.
   // Teach mode TCP control: the drag handle's mode and the frame for handle and jog steps.
@@ -110,10 +115,40 @@ export default function App() {
   // Stays mounted once opened so the imported image and point edits survive switching modes.
   const [traceOpened, setTraceOpened] = useState(false)
   if (workspace === 'cad' && cadSource === 'trace' && !traceOpened) setTraceOpened(true)
-  const rotateMcpProjectId = useDesktopMcp(ready, adapterCommands, setNotice, {
+  // MCP tools. Reads report the project revision; edits check it and record one Undo step each.
+  const robotCommands = createRobotCommands({
+    joints, teachEnd,
+    read: () => ({
+      revision: editRevision.current, workspace: workspaceRef.current, frame: frameRef.current, pose: poseRef.current,
+      poseCount: taughtRef.current.length, canUndo: history.current.undo.length > 0, canRedo: history.current.redo.length > 0,
+      busy: adapterCommands.getSnapshot().building,
+    }),
+    effects: {
+      setPose: (angles) => {
+        editPose(Object.fromEntries(angles.map((angle, index) => [index, angle])), 'joint angles via MCP', null, 'teach')
+        setNotice('Joint angles set via MCP.')
+      },
+      savePose: (at) => savePoseAt(at, 'MCP'),
+      undo: () => moveHistory('undo'),
+      redo: () => moveHistory('redo'),
+      tcpAt: (angles) => viewport.current.tcpAt(angles),
+    },
+  })
+  const rotateMcpProjectId = useDesktopMcp(ready, {
     get_scene: () => ({ revision: editRevision.current, ...viewport.current.sceneReadout(cadSource) }),
     get_robot_pose: () => ({ revision: editRevision.current, ...viewport.current.robotPoseReadout() }),
-  })
+    get_body: (args) => adapterCommands.get_body(args),
+    set_adapter_dimensions: async (args) => {
+      const before = adapterCommands.getSnapshot().revision
+      const body = await adapterCommands.set_adapter_dimensions(args)
+      if (body.revision !== before) setNotice('Flange adapter dimensions updated via MCP.')
+      return body
+    },
+    set_joint_angles: (args) => robotCommands.set_joint_angles(args),
+    save_pose: (args) => robotCommands.save_pose(args),
+    undo: (args) => robotCommands.undo(args),
+    redo: (args) => robotCommands.redo(args),
+  }, (name) => name === 'set_adapter_dimensions' ? adapterCommands.getSnapshot().revision : editRevision.current)
   const [error, setError] = useState(false)
   const frameRef = useRef(0)
   const dragTcpRef = useRef(() => {})
@@ -123,11 +158,21 @@ export default function App() {
   const program = workspace === 'teach' ? taught : workspace === 'pick' ? pickKeys : keyframes
   const lastFrame = workspace === 'teach' ? teachEnd : program.at(-1).frame
   const canPlay = ready && workspace !== 'service' && workspace !== 'cad' && (workspace !== 'teach' || taught.length > 1)
+  // Kept in step during render, not in an effect: an effect can run after a newer edit has already
+  // moved the playhead, and would put back the old frame.
   overridesRef.current = overrides
+  frameRef.current = frame
   const pose = useMemo(() => {
     if (workspace === 'service') return servicePose
     return sampleProgram(program, frame).map((angle, index) => overrides[index] ?? angle)
   }, [workspace, servicePose, program, frame, overrides])
+  // The pose an edit has just set, before React renders it, so a fast next MCP call builds on it.
+  function refreshPose() {
+    const shown = workspaceRef.current
+    if (shown === 'service') return
+    const keys = shown === 'teach' ? taughtRef.current : shown === 'pick' ? pickKeys : keyframes
+    poseRef.current = sampleProgram(keys, frameRef.current).map((angle, index) => overridesRef.current[index] ?? angle)
+  }
   poseRef.current = pose
   dragTcpRef.current = dragTcp
 
@@ -142,10 +187,12 @@ export default function App() {
   }
 
   // Jogs the arm. Edits with the same gesture (one drag, one held button) make a single undo step.
-  function editPose(next, label, gesture) {
+  // In another workspace, the edit opens that workspace (at its first frame) before moving the arm.
+  function editPose(next, label, gesture, target = workspaceRef.current) {
     setPlaying(false)
-    const before = { workspace, frame: frameRef.current, overrides: overridesRef.current }
-    const after = { ...before, overrides: next }
+    const before = { workspace: workspaceRef.current, frame: frameRef.current, overrides: overridesRef.current }
+    const after = target === before.workspace ? { ...before, overrides: next } : { workspace: target, frame: 0, overrides: next }
+    if (target !== before.workspace) switchWorkspace(target)
     const last = history.current.undo.at(-1)
     if (gesture && last?.type === 'pose' && last.gesture === gesture && !history.current.redo.length) {
       last.after = after
@@ -153,15 +200,18 @@ export default function App() {
     } else recordChange({ type: 'pose', label, gesture, before, after })
     // Set at once so the next event of a fast gesture builds on this one.
     overridesRef.current = next
+    frameRef.current = after.frame
     poseRef.current = poseRef.current.map((angle, index) => next[index] ?? angle)
+    setFrame(after.frame)
     setOverrides(next)
   }
 
+  // Returns the label of the change it reverted or reapplied, or null.
   function moveHistory(direction) {
-    if (adapterCommands.getSnapshot().building) return
+    if (adapterCommands.getSnapshot().building) return null
     const from = history.current[direction]
     const change = from.pop()
-    if (!change) return
+    if (!change) return null
     const undo = direction === 'undo'
     const value = undo ? change.before : change.after
     if (change.type === 'adapter') adapterCommands.restore(value)
@@ -170,19 +220,33 @@ export default function App() {
     if (change.type === 'visibility') setHidden(value)
     if (change.type === 'pose') {
       setPlaying(false)
-      if (value.workspace !== workspace) switchWorkspace(value.workspace)
+      if (value.workspace !== workspaceRef.current) switchWorkspace(value.workspace)
       setFrame(value.frame)
       setOverrides(value.overrides)
+      frameRef.current = value.frame
+      overridesRef.current = value.overrides
+      refreshPose()
     }
     if (change.type === 'taught') {
       setPlaying(false)
       setTaught(value)
+      taughtRef.current = value
       persistTaughtProgram(value)
+      const view = change.shown?.[undo ? 'before' : 'after']
+      if (view) {
+        if (view.workspace !== workspaceRef.current) switchWorkspace(view.workspace)
+        setFrame(view.frame)
+        setOverrides(view.overrides)
+        frameRef.current = view.frame
+        overridesRef.current = view.overrides
+      }
+      refreshPose()
     }
     history.current[undo ? 'redo' : 'undo'].push(change)
     editRevision.current += 1
     setHistoryVersion((version) => version + 1)
     setNotice((undo ? 'Undid ' : 'Redid ') + change.label + '.')
+    return change.label
   }
 
   async function applyDimensions(next) {
@@ -337,7 +401,8 @@ export default function App() {
   }
 
   function switchWorkspace(next) {
-    if (next === workspace) return
+    if (next === workspaceRef.current) return
+    workspaceRef.current = next
     if (next !== 'inspect') showInspector()
     if (next === 'service') setServicePose(pose)
     setMeasure(false)
@@ -350,14 +415,27 @@ export default function App() {
     cameraMoved.current = false
   }
 
-  function savePose() {
+  // Saves the shown pose as the keyframe at frame and moves the playhead there, so the arm stays put.
+  function savePoseAt(at, via = '') {
     setPlaying(false)
-    const entry = { frame, angles: [...pose] }
-    const next = [...taught.filter((key) => key.frame !== frame), entry].sort((a, b) => a.frame - b.frame)
-    recordChange({ type: 'taught', label: 'taught pose', before: taught, after: next })
+    const before = taughtRef.current
+    const entry = { frame: at, angles: [...poseRef.current] }
+    const next = [...before.filter((key) => key.frame !== at), entry].sort((a, b) => a.frame - b.frame)
+    // Undo also puts back the pose that was shown before saving, not only the keyframes.
+    const shown = { workspace: workspaceRef.current, frame: frameRef.current, overrides: overridesRef.current }
+    recordChange({ type: 'taught', label: 'taught pose', before, after: next, shown: { before: shown, after: { ...shown, frame: at, overrides: {} } } })
+    taughtRef.current = next
     setTaught(next)
+    frameRef.current = at
+    overridesRef.current = {}
+    setFrame(at)
     setOverrides({})
-    setNotice(persistTaughtProgram(next) ? `Pose saved at frame ${frame}.` : 'Pose saved for this session. Browser storage is unavailable.')
+    const where = `Pose saved at frame ${at}${via ? ' via ' + via : ''}.`
+    setNotice(persistTaughtProgram(next) ? where : 'Pose saved for this session. Browser storage is unavailable.')
+  }
+
+  function savePose() {
+    savePoseAt(frame)
   }
 
   function deletePose(at) {
@@ -483,7 +561,6 @@ export default function App() {
       api.setPose(pose, frame)
       if (workspace === 'teach' || workspace === 'pick') setToolValues(api.toolReadout())
     }
-    frameRef.current = frame
   }, [ready, frame, pose, workspace])
   useEffect(() => {
     const api = viewport.current

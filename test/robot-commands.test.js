@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createRobotCommands } from '../src/robot-commands.js'
+import { createRequestLog } from '../src/mcp-requests.js'
+
+const joints = ['J1', 'J2', 'J3', 'J4', 'J5', 'J6'].map((joint, index) => ({ joint, limit: index === 2 ? 160 : 360 }))
+
+// A tiny stand-in for the workbench: a pose, taught keyframes and an undo history.
+function workbench() {
+  const state = { revision: 4, workspace: 'inspect', frame: 0, pose: [0, -70, 104, -60, 75, 15], taught: [], undo: [], redo: [], busy: false }
+  const record = (change) => { state.undo.push(change); state.redo = []; state.revision++ }
+  const commands = createRobotCommands({
+    joints, teachEnd: 120,
+    read: () => ({ ...state, poseCount: state.taught.length, canUndo: state.undo.length > 0, canRedo: state.redo.length > 0 }),
+    effects: {
+      setPose(angles) { record({ label: 'joint angles', before: { pose: state.pose, workspace: state.workspace }, after: { pose: angles, workspace: 'teach' } }); state.pose = angles; state.workspace = 'teach'; state.frame = 0 },
+      savePose(frame) { const before = state.taught; state.taught = [...before.filter((key) => key.frame !== frame), { frame, angles: state.pose }]; state.frame = frame; record({ label: 'taught pose', before: { taught: before }, after: { taught: state.taught } }) },
+      undo() { const change = state.undo.pop(); state.redo.push(change); Object.assign(state, change.before); state.revision++; return change.label },
+      redo() { const change = state.redo.pop(); state.undo.push(change); Object.assign(state, change.after); state.revision++; return change.label },
+      tcpAt: (angles) => ({ position: [angles[0], 0, 0], rotation: [0, 0, 0] }),
+    },
+  })
+  return { state, commands }
+}
+
+test('set_joint_angles changes only the named joints, opens Teach mode and returns the pose', () => {
+  const { state, commands } = workbench()
+  const body = commands.set_joint_angles({ expected_revision: 4, angles: { J1: 30, J3: -20 } })
+  assert.deepEqual(state.pose, [30, -70, -20, -60, 75, 15])
+  assert.equal(body.workspace, 'teach')
+  assert.equal(body.revision, 5)
+  assert.deepEqual(body.joints.map((joint) => joint.angle_deg), [30, -70, -20, -60, 75, 15])
+  assert.deepEqual(body.tcp.position_mm, [30, 0, 0])
+})
+
+test('set_joint_angles refuses stale revisions, unknown joints and angles past the limits, changing nothing', () => {
+  const { state, commands } = workbench()
+  const before = [...state.pose]
+  assert.throws(() => commands.set_joint_angles({ expected_revision: 3, angles: { J1: 1 } }), { code: 'REVISION_CONFLICT', revision: 4 })
+  assert.throws(() => commands.set_joint_angles({ expected_revision: 4, angles: { J7: 1 } }), { code: 'INVALID_ANGLES' })
+  assert.throws(() => commands.set_joint_angles({ expected_revision: 4, angles: { J3: 170 } }), { code: 'INVALID_ANGLES', message: /-160 and 160/ })
+  assert.throws(() => commands.set_joint_angles({ expected_revision: 4, angles: { J1: 1, J2: 'x' } }), { code: 'INVALID_ANGLES' })
+  assert.throws(() => commands.set_joint_angles({ expected_revision: 4, angles: {} }), { code: 'INVALID_ANGLES' })
+  assert.throws(() => commands.set_joint_angles({ expected_revision: 4, angles: [1, 2] }), { code: 'INVALID_ANGLES' })
+  assert.deepEqual(state.pose, before)
+  assert.equal(state.revision, 4)
+  state.busy = true
+  assert.throws(() => commands.set_joint_angles({ expected_revision: 4, angles: { J1: 1 } }), { code: 'WORKBENCH_BUSY' })
+})
+
+test('save_pose needs Teach mode and a valid frame, then saves the shown pose', () => {
+  const { state, commands } = workbench()
+  assert.throws(() => commands.save_pose({ expected_revision: 4, frame: 10 }), { code: 'NOT_IN_TEACH_MODE' })
+  commands.set_joint_angles({ expected_revision: 4, angles: { J2: -80 } })
+  assert.throws(() => commands.save_pose({ expected_revision: 5, frame: 121 }), { code: 'INVALID_FRAME' })
+  assert.throws(() => commands.save_pose({ expected_revision: 5, frame: 1.5 }), { code: 'INVALID_FRAME' })
+  const body = commands.save_pose({ expected_revision: 5, frame: 60 })
+  assert.equal(body.frame, 60)
+  assert.equal(body.pose_count, 1)
+  assert.equal(body.revision, 6)
+  assert.equal(body.joints[1].angle_deg, -80)
+  assert.equal(commands.save_pose({ expected_revision: 6 }).frame, 60, 'defaults to the playhead')
+})
+
+test('undo and redo walk the history and report what changed', () => {
+  const { state, commands } = workbench()
+  assert.throws(() => commands.undo({ expected_revision: 4 }), { code: 'NOTHING_TO_UNDO' })
+  commands.set_joint_angles({ expected_revision: 4, angles: { J1: 45 } })
+  const undone = commands.undo({ expected_revision: 5 })
+  assert.deepEqual(undone, { revision: 6, undone: 'joint angles', can_undo: false, can_redo: true })
+  assert.equal(state.pose[0], 0)
+  assert.equal(state.workspace, 'inspect')
+  assert.throws(() => commands.redo({ expected_revision: 5 }), { code: 'REVISION_CONFLICT' })
+  assert.equal(commands.redo({ expected_revision: 6 }).redone, 'joint angles')
+  assert.equal(state.pose[0], 45)
+  assert.throws(() => commands.redo({ expected_revision: 7 }), { code: 'NOTHING_TO_REDO' })
+})
+
+test('a repeated request_id returns the first reply without editing again', async () => {
+  const once = createRequestLog()
+  let runs = 0
+  const edit = () => { runs++; return { revision: 10 + runs } }
+  const first = await once('save_pose', { request_id: 'a', frame: 3, expected_revision: 9 }, edit)
+  const again = await once('save_pose', { expected_revision: 9, frame: 3, request_id: 'a' }, edit)
+  assert.equal(runs, 1)
+  assert.deepEqual(again, first)
+  await assert.rejects(once('save_pose', { request_id: 'a', frame: 4, expected_revision: 9 }, edit), { code: 'REQUEST_ID_REUSED' })
+  await assert.rejects(once('set_joint_angles', { request_id: 'a', frame: 3, expected_revision: 9 }, edit), { code: 'REQUEST_ID_REUSED' })
+  await once('save_pose', { frame: 3 }, edit)
+  await once('save_pose', { frame: 3 }, edit)
+  assert.equal(runs, 3, 'calls without an ID always run')
+  await assert.rejects(once('undo', { request_id: '' }, edit), { code: 'INVALID_REQUEST_ID' })
+})
+
+test('nested arguments in any key order count as the same request', async () => {
+  const once = createRequestLog()
+  let runs = 0
+  await once('set_joint_angles', { request_id: 'b', angles: { J1: 1, J2: 2 } }, () => ({ runs: ++runs }))
+  await once('set_joint_angles', { request_id: 'b', angles: { J2: 2, J1: 1 } }, () => ({ runs: ++runs }))
+  assert.equal(runs, 1)
+  await assert.rejects(once('set_joint_angles', { request_id: 'b', angles: { J1: 1, J2: 3 } }, () => ({ runs: ++runs })), { code: 'REQUEST_ID_REUSED' })
+})
+
+test('a failed edit is forgotten, so the same request can be retried', async () => {
+  const once = createRequestLog()
+  let fail = true
+  await assert.rejects(once('undo', { request_id: 'c' }, () => { if (fail) throw Object.assign(new Error('busy'), { code: 'WORKBENCH_BUSY' }); return { ok: 1 } }), { code: 'WORKBENCH_BUSY' })
+  fail = false
+  assert.deepEqual(await once('undo', { request_id: 'c' }, () => ({ ok: 1 })), { ok: 1 })
+})
