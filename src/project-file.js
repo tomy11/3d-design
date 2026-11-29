@@ -99,5 +99,5 @@ export function decodeProject(source, { modes, parts, joints }) {
   const pickTool = document.pickTool ?? { mounted: false, retarget: false }
   clause([pickTool.mounted, pickTool.retarget].every((value) => typeof value === 'boolean'), 'Invalid tool mounting.')
   const traced = document.trace === undefined ? null : decodeTrace(document.trace)
-  return { ...document, traced, features: document.features === undefined ? featureDefaults : { steps: document.features.steps }, pickTool: { mounted: pickTool.mounted, retarget: pickTool.retarget }, cadSource: document.cadSource ?? 'adapter', adapter: Object.fromEntries(adapterFields.map(({ id: key }) => [key, adapter[key]])) }
+  return { ...document, traced, features: document.features === undefined ? featureDefaults : { steps: document.features.steps, ...(document.features.material ? { material: document.features.material } : {}) }, pickTool: { mounted: pickTool.mounted, retarget: pickTool.retarget }, cadSource: document.cadSource ?? 'adapter', adapter: Object.fromEntries(adapterFields.map(({ id: key }) => [key, adapter[key]])) }
 }

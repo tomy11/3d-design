@@ -1,5 +1,5 @@
 import { CommandError } from './robot-commands.js'
-import { describeStep, validateFeatures } from './feature-spec.js'
+import { describeStep, partProperties, validateFeatures } from './feature-spec.js'
 
 // MCP commands for parts and exports: describe or build the traced part, describe or replace the
 // feature part's steps, export STEP and GLB.
@@ -8,7 +8,8 @@ import { describeStep, validateFeatures } from './feature-spec.js'
 
 const bodies = ['flange-adapter', 'traced-part', 'feature-part']
 
-// read() returns { revision, workspace, cadSource, busy, features: { steps },
+// read() returns { revision, workspace, cadSource, busy, features: { steps, material },
+//   featureStats: { volume, area, size } of the built part, or null while it is not built,
 //   trace: { result: { spec, sizes, warnings, error }, built: spec | null, upToDate } }.
 // effects: { buildTrace(spec) -> mesh, showTrace(spec), buildFeatures(spec) -> mesh,
 //   setFeatures(spec) (one Undo step, shown in CAD mode), step(body) -> STEP text,
@@ -41,18 +42,19 @@ export function createPartCommands({ read, effects }) {
 
   // The feature part as get_body reports it: its steps, each with a short description.
   function featureBody() {
-    const { revision, features } = read()
+    const { revision, features, featureStats } = read()
     return {
       id: 'feature-part', revision, units: 'mm',
       steps: features.steps.map((step, index) => ({ index: index + 1, summary: describeStep(step), ...step })),
+      properties: featureStats ? partProperties(featureStats, features.material) : null,
     }
   }
 
   // Replaces the feature part's steps. The whole list is checked and built before anything changes,
   // so a failing step leaves the part as it was. One Undo step.
-  async function set_part_steps({ expected_revision, steps } = {}) {
+  async function set_part_steps({ expected_revision, steps, material } = {}) {
     checkRevision(expected_revision)
-    const spec = { steps }
+    const spec = { ...read().features, steps, ...(material === undefined ? {} : { material }) }
     const problem = validateFeatures(spec)
     if (problem) throw fail('INVALID_STEPS', problem.message)
     if (read().busy) throw fail('WORKBENCH_BUSY', 'The workbench is rebuilding. Retry in a moment.')
@@ -64,7 +66,8 @@ export function createPartCommands({ read, effects }) {
     }
     checkRevision(expected_revision)
     effects.setFeatures(spec)
-    return { ...featureBody(), size_mm: boundingSize(mesh.positions) }
+    const stats = { volume: mesh.volume, area: mesh.area, size: boundingSize(mesh.positions) }
+    return { ...featureBody(), size_mm: stats.size, properties: partProperties(stats, spec.material) }
   }
 
   // Builds the traced part's solid from its current outline and shows it in CAD mode.

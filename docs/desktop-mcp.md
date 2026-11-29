@@ -65,14 +65,14 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 <mac-user>@<
 |---|---|
 | `box` | `size: [x, y, z]`, `at: [x, y, z]` กึ่งกลางที่ x, y และฐานที่ z |
 | `cylinder` | `diameter`, `height`, `at` (จุดฐาน), `axis` เป็น `x`, `y` หรือ `z` |
-| `extrude` | `profile` เป็น `{shape:"rect", width, height}`, `{shape:"circle", diameter}` หรือ `{shape:"polygon", points}` วาดบนระนาบ XY ที่ความสูง `at[2]` แล้วดันขึ้นตาม `distance` (ค่าลบดันลง) |
+| `extrude` | `profile` เป็น `{shape:"rect", width, height}`, `{shape:"circle", diameter}` หรือ `{shape:"polygon", points}` วาดโดยมีกึ่งกลางที่ `at` บนระนาบ `plane`: `XY` (ค่าเริ่มต้น ดันตามแกน Z), `XZ` (ดันตามแกน Y ความกว้างตาม X ความสูงตาม Z) หรือ `YZ` (ดันตามแกน X ความกว้างตาม Y ความสูงตาม Z) ดันไปตาม `distance` ค่าลบดันไปทางตรงข้าม |
 | `hole` | `diameter`, `depth` (`null` คือเจาะทะลุ), `at: [x, y]`, `pattern` เป็น `{kind:"single"}`, `{kind:"circle", count, diameter}` หรือ `{kind:"grid", count:[nx, ny], spacing:[dx, dy]}` เจาะลงจากผิวบนสุดของชิ้นงานในขณะนั้น |
 | `edge` | `kind` เป็น `fillet` (ลบมุมโค้ง) หรือ `chamfer` (ลบมุมเฉียง), `distance` คือรัศมีหรือขนาดที่ลบ, `edges` เป็น `all`, `top`, `bottom` (ขอบในระนาบ XY ที่สูงสุดหรือต่ำสุด) หรือ `vertical` (ขอบที่ขนานกับแกน Z) ถ้าขนาดใหญ่เกินขอบจะได้ข้อผิดพลาดให้ลดขนาด |
 
 ขั้นตอนที่สร้างเนื้อ (box, cylinder, extrude) มี `op` บอกการรวมกับชิ้นงานเดิม คือ Boolean ของขั้นนั้น ขั้นแรกต้องเป็น `new` ขั้นต่อไปเป็น `fuse`, `cut` หรือ `intersect` ทุกขั้นมี `id` คงที่ เช่น `s1` ชิ้นงานต้องเป็น Solid ชิ้นเดียวเสมอ ขั้นที่ทำให้ไม่เหลือเนื้อ หรือแยกชิ้นงานออกเป็นหลายชิ้น จะได้ข้อผิดพลาดที่ระบุหมายเลขขั้น
 
-- `get_body` ด้วย `{"id":"feature-part"}` คืนรายการขั้นตอน คำอธิบายสั้นของแต่ละขั้น และ revision ของโปรเจกต์
-- `set_part_steps` รับ `project_id`, `expected_revision` และ `steps` ทั้งรายการ ให้อ่านด้วย `get_body` แล้วส่งกลับทั้งรายการพร้อมส่วนที่แก้ ระบบตรวจและสร้างก่อน ถ้าขั้นใดล้มเหลว ชิ้นงานจะไม่เปลี่ยน ถ้าสำเร็จจะแสดงในโหมด CAD และคืนขนาดที่สร้างได้จริง Undo ได้ครั้งเดียว
+- `get_body` ด้วย `{"id":"feature-part"}` คืนรายการขั้นตอน คำอธิบายสั้นของแต่ละขั้น revision ของโปรเจกต์ และ `properties` เมื่อสร้างชิ้นงานแล้ว ได้แก่ ขนาด ปริมาตร (มม.³) พื้นที่ผิว (มม.²) วัสดุ ความหนาแน่น และน้ำหนัก (กรัม) ปริมาตรและพื้นที่คำนวณจาก Solid จริง ไม่ใช่ mesh
+- `set_part_steps` รับ `project_id`, `expected_revision`, `steps` ทั้งรายการ และ `material` แบบไม่บังคับ (`aluminium`, `steel`, `stainless`, `abs`, `pla` หรือ `nylon`) ให้อ่านด้วย `get_body` แล้วส่งกลับทั้งรายการพร้อมส่วนที่แก้ ระบบตรวจและสร้างก่อน ถ้าขั้นใดล้มเหลว ชิ้นงานจะไม่เปลี่ยน ถ้าสำเร็จจะแสดงในโหมด CAD และคืนขนาดที่สร้างได้จริง Undo ได้ครั้งเดียว
 - `export_step` ด้วย `"body":"feature-part"` ส่งออก STEP ของชิ้นงานนี้
 
 รหัสข้อผิดพลาด: `INVALID_STEPS` (ข้อความขึ้นต้นด้วย `Step N:`) และ `BUILD_FAILED` (เช่น `Step 3 (Box) leaves the part in 2 separate pieces`)

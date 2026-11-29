@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { describeStep, featureDefaults, holeCentres, newFeatureStep, nextFeatureId, validateFeatures } from '../src/feature-spec.js'
+import { describeStep, featureDefaults, holeCentres, newFeatureStep, nextFeatureId, partProperties, validateFeatures } from '../src/feature-spec.js'
 
 const box = { id: 's1', type: 'box', op: 'new', size: [10, 10, 10], at: [0, 0, 0] }
 const withStep = (step) => ({ steps: [box, { id: 's2', ...step }] })
@@ -56,4 +56,22 @@ test('edge steps need a body first, a kind, a size and an edge selection', () =>
   assert.match(validateFeatures(withStep({ ...edge, edges: 'left' })).message, /edges must be/)
   assert.equal(describeStep({ ...edge, kind: 'fillet', distance: 2, edges: 'top' }), 'R2 round, top edges')
   assert.equal(describeStep(edge), '1.5 mm chamfer, vertical edges')
+})
+
+test('extrude sketches may sit on the XZ or YZ plane, and parts may name a material', () => {
+  const rib = { type: 'extrude', op: 'fuse', profile: { shape: 'rect', width: 30, height: 8 }, distance: 20, at: [0, 50, 10] }
+  for (const plane of ['XY', 'XZ', 'YZ']) assert.equal(validateFeatures(withStep({ ...rib, plane })), null, plane)
+  assert.match(validateFeatures(withStep({ ...rib, plane: 'ZX' })).message, /plane/)
+  assert.equal(describeStep({ ...rib, plane: 'XZ' }), '30 × 8, 20 mm on XZ')
+  assert.equal(validateFeatures({ ...featureDefaults, material: 'pla' }), null)
+  assert.match(validateFeatures({ ...featureDefaults, material: 'gold' }).message, /material/)
+})
+
+test('partProperties gives the mass in the chosen material', () => {
+  const stats = { volume: 100000, area: 24000, size: [100, 100, 10] }
+  assert.deepEqual(partProperties(stats), {
+    size_mm: [100, 100, 10], volume_mm3: 100000, area_mm2: 24000,
+    material: 'aluminium', material_label: 'Aluminium 6061', density_g_cm3: 2.7, mass_g: 270,
+  })
+  assert.equal(partProperties(stats, 'abs').mass_g, 104)
 })

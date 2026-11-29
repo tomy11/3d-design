@@ -1,4 +1,4 @@
-import { draw, drawCircle, drawRectangle, makeBox, makeCylinder, setOC } from 'replicad'
+import { draw, drawCircle, drawRectangle, makeBox, makeCylinder, measureArea, measureVolume, setOC } from 'replicad'
 import initCascade from 'replicad-opencascadejs'
 import cascadeWasm from 'replicad-opencascadejs/wasm?url'
 import { validateAdapter } from './adapter-spec'
@@ -44,7 +44,11 @@ export async function runAdapter(action, dimensions) {
 async function output(action, solid) {
   if (action === 'step') return await solid.blobSTEP().text()
   const { vertices, normals, triangles } = solid.mesh({ tolerance: 0.035, angularTolerance: 0.15 })
-  return { positions: Float32Array.from(vertices, (value) => value / 1000), normals: Float32Array.from(normals), indices: Uint32Array.from(triangles) }
+  // Volume (mm³) and surface area (mm²) come from the exact solid, not the mesh.
+  return {
+    positions: Float32Array.from(vertices, (value) => value / 1000), normals: Float32Array.from(normals), indices: Uint32Array.from(triangles),
+    volume: measureVolume(solid), area: measureArea(solid),
+  }
 }
 
 function outline(points) {
@@ -169,6 +173,7 @@ export async function runTrace(action, spec) {
 }
 
 const axes = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }
+const sketchNormals = { XY: [0, 0, 1], XZ: [0, 1, 0], YZ: [1, 0, 0] }
 
 // The solid a body step makes, before it is combined with the part.
 function featureBody(step) {
@@ -179,10 +184,12 @@ function featureBody(step) {
   }
   if (step.type === 'cylinder') return makeCylinder(step.diameter / 2, step.height, [x, y, z], axes[step.axis])
   const { profile, distance } = step
-  const sketch = profile.shape === 'rect' ? drawRectangle(profile.width, profile.height).translate(x, y)
-    : profile.shape === 'circle' ? drawCircle(profile.diameter / 2).translate(x, y)
-      : outline(profile.points.map(([px, py]) => [px + x, py + y]))
-  return sketch.sketchOnPlane('XY', distance < 0 ? z + distance : z).extrude(Math.abs(distance))
+  const plane = step.plane ?? 'XY'
+  const sketch = profile.shape === 'rect' ? drawRectangle(profile.width, profile.height)
+    : profile.shape === 'circle' ? drawCircle(profile.diameter / 2) : outline(profile.points)
+  // The sketch is centred on at; it is pushed along +Z, +Y or +X (the other way when negative).
+  const along = sketchNormals[plane].map((value) => value * Math.sign(distance))
+  return sketch.sketchOnPlane(plane, [x, y, z]).extrude(Math.abs(distance), { extrusionDirection: along })
 }
 
 // Holes cut down from the top of the part so far; a through hole overshoots the bottom by 1 mm.

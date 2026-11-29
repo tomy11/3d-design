@@ -18,7 +18,7 @@ function workbench(overrides = {}) {
       buildTrace: async () => { calls.push('build'); return { positions: Float32Array.from([-0.05, -0.02, 0, 0.05, 0.02, 0.01]) } },
       showTrace: (built) => { calls.push('show'); state.trace = { ...state.trace, built, upToDate: true }; state.cadSource = 'trace'; state.workspace = 'cad' },
       step: async (body) => { calls.push('step ' + body); return 'ISO-10303-21;\n#1=MANIFOLD_SOLID_BREP(...);\nEND-ISO-10303-21;' },
-      buildFeatures: async (built) => { calls.push('build features'); if (built.steps.some((step) => step.size?.[0] === 13)) throw new Error('Step 2 (Box) leaves nothing of the part.'); return { positions: Float32Array.from([0, 0, 0, 0.09, 0.06, 0.024]) } },
+      buildFeatures: async (built) => { calls.push('build features'); if (built.steps.some((step) => step.size?.[0] === 13)) throw new Error('Step 2 (Box) leaves nothing of the part.'); return { positions: Float32Array.from([0, 0, 0, 0.09, 0.06, 0.024]), volume: 60196, area: 15000 } },
       setFeatures: (built) => { calls.push('set features'); state.features = built; state.revision++ },
       sceneGlb: async () => ({ buffer: new ArrayBuffer(8), stem: 'universal-robots-ur10e', seconds: 4 }),
       write: async (kind, data, stem, revision) => { calls.push(['write', kind, stem, revision].join(' ')); return { path: '/exports/' + stem + '.' + kind, bytes: 42 } },
@@ -102,6 +102,16 @@ test('set_part_steps builds the new steps before replacing them, and returns the
   assert.equal(state.features.steps.length, 2)
   assert.equal(body.revision, 8)
   assert.deepEqual(body.size_mm, [90, 60, 24])
+  assert.equal(body.properties.material, 'aluminium')
+  assert.equal(body.properties.mass_g, 162.53)
+})
+
+test('set_part_steps can change the material, and refuses an unknown one', async () => {
+  const { state, commands } = workbench()
+  const body = await commands.set_part_steps({ expected_revision: 7, steps: featureDefaults.steps, material: 'steel' })
+  assert.equal(state.features.material, 'steel')
+  assert.equal(body.properties.mass_g, 472.54)
+  await assert.rejects(commands.set_part_steps({ expected_revision: 8, steps: featureDefaults.steps, material: 'gold' }), { code: 'INVALID_STEPS', message: /material/ })
 })
 
 test('set_part_steps refuses invalid or failing steps and leaves the part unchanged', async () => {

@@ -5,8 +5,10 @@
 // then fuse, cut or intersect — the Boolean of each step):
 //   box       { size: [x, y, z], at: [x, y, z] }            centred on at in X and Y, bottom at at[2]
 //   cylinder  { diameter, height, at: [x, y, z], axis }      axis 'z' (default), 'x' or 'y'; base at at
-//   extrude   { profile, distance, at: [x, y, z] }           a sketch on the XY plane at at[2], pushed
-//             along +Z (or -Z for a negative distance). profile is
+//   extrude   { profile, distance, at: [x, y, z], plane }    a sketch centred on at, on the plane through
+//             it: XY (default, pushed along Z, profile width along X), XZ (pushed along Y, width along X,
+//             height along Z) or YZ (pushed along X, width along Y, height along Z). A negative distance
+//             pushes the other way. profile is
 //             { shape: 'rect', width, height } | { shape: 'circle', diameter } | { shape: 'polygon', points }
 // A hole step cuts down from the top of the part so far:
 //   hole      { diameter, depth, at: [x, y], pattern }       depth null cuts through; pattern is
@@ -15,11 +17,22 @@
 //   edge      { kind: 'fillet' | 'chamfer', distance, edges }  distance is the fillet radius or the
 //             chamfer size; edges picks 'all', 'top' or 'bottom' (in the highest or lowest XY plane)
 //             or 'vertical' (parallel to Z)
-// Every step has a stable id (s1, s2, ...) and a type.
+// Every step has a stable id (s1, s2, ...) and a type. The part may name a material for its mass.
 
 export const featureTypes = ['box', 'cylinder', 'extrude', 'hole', 'edge']
 export const edgeSelections = { all: 'All edges', top: 'Top edges', bottom: 'Bottom edges', vertical: 'Vertical edges' }
 const edgeLimit = [0.1, 100]
+export const sketchPlanes = { XY: 'XY (top)', XZ: 'XZ (front)', YZ: 'YZ (side)' }
+// Densities in g/cm³.
+export const materials = {
+  aluminium: { label: 'Aluminium 6061', density: 2.7 },
+  steel: { label: 'Steel', density: 7.85 },
+  stainless: { label: 'Stainless steel 304', density: 8.0 },
+  abs: { label: 'ABS', density: 1.04 },
+  pla: { label: 'PLA', density: 1.24 },
+  nylon: { label: 'Nylon PA12', density: 1.01 },
+}
+export const defaultMaterial = 'aluminium'
 export const featureOps = ['new', 'fuse', 'cut', 'intersect']
 export const featureLimits = { steps: 40, size: [0.1, 2000], position: 2000, points: 200, holes: 200 }
 export const featureLabels = { box: 'Box', cylinder: 'Cylinder', extrude: 'Extrude', hole: 'Hole', edge: 'Edges' }
@@ -109,6 +122,7 @@ function stepProblem(step, index) {
     return ['x', 'y', 'z'].includes(step.axis) ? null : 'axis must be x, y or z.'
   }
   const { profile, distance } = step
+  if (step.plane !== undefined && !(step.plane in sketchPlanes)) return 'plane must be XY, XZ or YZ.'
   if (!finite(distance) || Math.abs(distance) < featureLimits.size[0] || Math.abs(distance) > featureLimits.size[1]) return 'distance must be between 0.1 and 2000 mm, negative to go down.'
   if (profile?.shape === 'rect') return size(profile.width) && size(profile.height) ? null : 'a rectangle needs width and height.'
   if (profile?.shape === 'circle') return size(profile.diameter) ? null : 'a circle needs a diameter.'
@@ -128,6 +142,7 @@ function stepProblem(step, index) {
 export function validateFeatures(spec) {
   const steps = spec?.steps
   if (!Array.isArray(steps) || !steps.length) return { step: null, message: 'Add a body step to start the part.' }
+  if (spec.material !== undefined && !(spec.material in materials)) return { step: null, message: 'material must be one of ' + Object.keys(materials).join(', ') + '.' }
   if (steps.length > featureLimits.steps) return { step: null, message: 'A part can have at most ' + featureLimits.steps + ' steps.' }
   const seen = new Set()
   for (const [index, step] of steps.entries()) {
@@ -147,9 +162,19 @@ export function describeStep(step) {
   if (step.type === 'extrude') {
     const { profile } = step
     const shape = profile.shape === 'rect' ? mm(profile.width) + ' × ' + mm(profile.height) : profile.shape === 'circle' ? 'Ø' + mm(profile.diameter) : profile.points.length + '-point outline'
-    return shape + ', ' + mm(step.distance) + ' mm'
+    return shape + ', ' + mm(step.distance) + ' mm' + (step.plane && step.plane !== 'XY' ? ' on ' + step.plane : '')
   }
   if (step.type === 'edge') return (step.kind === 'fillet' ? 'R' + mm(step.distance) + ' round' : mm(step.distance) + ' mm chamfer') + ', ' + edgeSelections[step.edges].toLowerCase()
   const holes = holeCentres(step).length
   return (holes > 1 ? holes + ' × ' : '') + 'Ø' + mm(step.diameter) + ' ' + (step.depth === null ? 'through' : mm(step.depth) + ' deep')
+}
+
+// Mass and the rest of a built part's properties. stats: { volume (mm³), area (mm²), size (mm) }.
+export function partProperties(stats, material = defaultMaterial) {
+  const { label, density } = materials[material]
+  const round = (value, places) => Math.round(value * 10 ** places) / 10 ** places
+  return {
+    size_mm: stats.size, volume_mm3: round(stats.volume, 1), area_mm2: round(stats.area, 1),
+    material, material_label: label, density_g_cm3: density, mass_g: round(stats.volume / 1000 * density, 2),
+  }
 }

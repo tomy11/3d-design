@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowDown, ArrowUp, Box, Cylinder, Download, Layers, Plus, RotateCcw, Square, Squircle, Trash2, CircleDot } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { describeStep, edgeSelections, featureLabels, holeCentres, modifierTypes, newFeatureStep, nextFeatureId, validateFeatures } from './feature-spec'
+import { defaultMaterial, describeStep, edgeSelections, featureLabels, holeCentres, materials, modifierTypes, newFeatureStep, nextFeatureId, partProperties, sketchPlanes, validateFeatures } from './feature-spec'
 
 const addable = [
   { type: 'box', icon: Box },
@@ -36,7 +36,8 @@ function parsePoints(text) {
 
 // The ordered steps of a feature part, and an editor for the selected step.
 // onChange(spec, label) commits a change (one Undo step); the part rebuilds from the first step.
-export function FeaturePanel({ spec, onChange, onExport, building, exporting, error, locked = false }) {
+// stats: { volume, area, size } of the built part, or null while it builds.
+export function FeaturePanel({ spec, onChange, onExport, building, exporting, error, stats, locked = false }) {
   const { steps } = spec
   const [selected, setSelected] = useState(0)
   const index = Math.min(selected, steps.length - 1)
@@ -45,7 +46,7 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
   const [texts, setTexts] = useState({})
   useEffect(() => { setDraft(step); setTexts({}) }, [step])
 
-  const draftSpec = { steps: steps.map((item, at) => (at === index ? draft : item)) }
+  const draftSpec = { ...spec, steps: steps.map((item, at) => (at === index ? draft : item)) }
   const changed = JSON.stringify(draft) !== JSON.stringify(step)
   const draftProblem = changed ? validateFeatures(draftSpec) : null
   const failing = failingStep(draftProblem?.message ?? error)
@@ -53,7 +54,7 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
 
   function commit(next, label, select = index) {
     setSelected(select)
-    onChange({ steps: next }, label)
+    onChange({ ...spec, steps: next }, label)
   }
 
   function add(type) {
@@ -149,7 +150,7 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
       {index === 0 ? <label><span>Boolean</span><input value={opLabels.new} disabled readOnly /></label>
         : choice('Boolean', ['op'], { fuse: opLabels.fuse, cut: opLabels.cut, intersect: opLabels.intersect })}
       <span />
-      {number('Position X', ['at', 0])}{number('Position Y', ['at', 1])}{number(draft.type === 'extrude' ? 'Sketch plane Z' : 'Base Z', ['at', 2])}
+      {number('Position X', ['at', 0])}{number('Position Y', ['at', 1])}{number(draft.type === 'extrude' ? 'Position Z' : 'Base Z', ['at', 2])}
       <span />
     </>
     if (draft.type === 'box') return <>{body}{number('Size X', ['size', 0], { min: 0.1 })}{number('Size Y', ['size', 1], { min: 0.1 })}{number('Size Z', ['size', 2], { min: 0.1 })}</>
@@ -157,6 +158,12 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
     const { profile } = draft
     return <>
       {body}
+      <label><span>Sketch plane</span>
+        <select value={draft.plane ?? 'XY'} disabled={disabled} onChange={(event) => setDraft({ ...draft, plane: event.target.value })}>
+          {Object.entries(sketchPlanes).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+        </select>
+      </label>
+      <span />
       <label><span>Sketch</span>
         <select value={profile.shape} disabled={disabled} onChange={(event) => {
           const shape = event.target.value
@@ -168,9 +175,9 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
         </select>
       </label>
       {number('Distance', ['distance'], { hint: 'Negative distances go down from the sketch plane.' })}
-      {profile.shape === 'rect' && <>{number('Width', ['profile', 'width'], { min: 0.1 })}{number('Height', ['profile', 'height'], { min: 0.1 })}</>}
+      {profile.shape === 'rect' && <>{number('Width (' + (draft.plane === 'YZ' ? 'Y' : 'X') + ')', ['profile', 'width'], { min: 0.1 })}{number('Height (' + (draft.plane && draft.plane !== 'XY' ? 'Z' : 'Y') + ')', ['profile', 'height'], { min: 0.1 })}</>}
       {profile.shape === 'circle' && number('Diameter', ['profile', 'diameter'], { min: 0.1 })}
-      {profile.shape === 'polygon' && <label className="feature-points"><span>Points (x, y per line, around Position)</span>
+      {profile.shape === 'polygon' && <label className="feature-points"><span>Points ({(draft.plane === 'YZ' ? 'y, z' : draft.plane === 'XZ' ? 'x, z' : 'x, y')} per line, around Position)</span>
         <textarea rows={5} disabled={disabled} value={texts.points ?? pointsText(profile.points)}
           onChange={(event) => { setTexts({ ...texts, points: event.target.value }); setDraft(set(draft, ['profile', 'points'], parsePoints(event.target.value))) }} />
       </label>}
@@ -216,9 +223,33 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
             <Button type="button" variant="outline" aria-label="Revert step changes" title="Revert step changes" disabled={!changed || disabled} onClick={() => { setDraft(step); setTexts({}) }}><RotateCcw size={15} /></Button>
           </div>
         </form>}
+        <PartProperties stats={error ? null : stats} material={spec.material ?? defaultMaterial} disabled={disabled}
+          onMaterial={(material) => onChange({ ...spec, material }, 'material')} />
         <Button type="button" className="w-full" variant="outline" disabled={changed || disabled || exporting || Boolean(error)} onClick={onExport}><Download size={15} /> {exporting ? 'Preparing STEP…' : 'Export STEP solid'}</Button>
         <p className="mode-copy">Steps run in order from the first. Editing an early step rebuilds every step after it.</p>
       </div>
     </section>
+  )
+}
+
+const formatNumber = (value, places = 1) => value.toLocaleString(undefined, { maximumFractionDigits: places })
+
+// Size, volume, surface area and mass of the built part in the chosen material.
+function PartProperties({ stats, material, onMaterial, disabled }) {
+  const properties = stats ? partProperties(stats, material) : null
+  return (
+    <div className="part-properties" aria-label="Part properties">
+      <dl>
+        <div><dt>Size</dt><dd>{properties ? properties.size_mm.map((value) => formatNumber(value)).join(' × ') + ' mm' : '—'}</dd></div>
+        <div><dt>Volume</dt><dd>{properties ? formatNumber(properties.volume_mm3 / 1000, 2) + ' cm³' : '—'}</dd></div>
+        <div><dt>Surface</dt><dd>{properties ? formatNumber(properties.area_mm2 / 100, 1) + ' cm²' : '—'}</dd></div>
+        <div><dt>Mass</dt><dd>{properties ? formatNumber(properties.mass_g, 1) + ' g' : '—'}</dd></div>
+      </dl>
+      <label><span>Material</span>
+        <select value={material} disabled={disabled} onChange={(event) => onMaterial(event.target.value)}>
+          {Object.entries(materials).map(([id, { label, density }]) => <option key={id} value={id}>{label} · {density} g/cm³</option>)}
+        </select>
+      </label>
+    </div>
   )
 }

@@ -10,6 +10,7 @@ import { gripperLicense, gripperSource } from './pick-cell'
 import { CadPanel, ViewPanel } from './CadPanel'
 import { FeaturePanel } from './FeaturePanel'
 import { featureDefaults } from './feature-spec'
+import { boundingSize } from './part-commands'
 import { IconButton, Inspector, SceneTree, Timeline, parts, visibleParts } from './InspectPanels'
 import { useTraceWorkbench } from './useTraceWorkbench'
 import { createAdapterCommands } from './adapter-commands'
@@ -75,6 +76,10 @@ export default function App() {
   featuresRef.current = features
   // The mesh last built for a feature spec, so a part built by MCP is not built twice.
   const featureMesh = useRef({ spec: null, mesh: null })
+  // The feature part mesh on screen (built or previewed), for its volume, area and size.
+  const [featureShown, setFeatureShown] = useState(null)
+  const featureStats = useMemo(() => featureShown && featureShown.volume !== undefined
+    ? { volume: featureShown.volume, area: featureShown.area, size: boundingSize(featureShown.positions) } : null, [featureShown])
   const cadBuilding = cadMeshBuilding || (cadSource === 'adapter' && adapterBuilding)
   const [stepExporting, setStepExporting] = useState(false)
   const [snap, setSnap] = useState(false)
@@ -162,6 +167,8 @@ export default function App() {
       return {
         revision: editRevision.current, workspace: workspaceRef.current, cadSource: cadSourceRef.current,
         features: featuresRef.current, busy: adapterCommands.getSnapshot().building,
+        featureStats: featureMesh.current.spec === featuresRef.current && featureMesh.current.mesh
+          ? { volume: featureMesh.current.mesh.volume, area: featureMesh.current.mesh.area, size: boundingSize(featureMesh.current.mesh.positions) } : null,
         trace: { result, built, upToDate: Boolean(built && result.spec) && JSON.stringify(built) === JSON.stringify(result.spec) },
       }
     },
@@ -874,12 +881,16 @@ export default function App() {
     setCadMeshBuilding(true)
     if (cadSource === 'feature' && previewFeatureMesh) {
       viewport.current?.setAdapter(previewFeatureMesh, cadSource)
+      setFeatureShown(previewFeatureMesh)
       setCadMeshBuilding(false)
       return
     }
     const build = tracing ? runCad('mesh', traceSpec, 'trace') : cadSource === 'feature' ? buildFeatures(features) : runCad('mesh', dimensions)
+    if (cadSource === 'feature') setFeatureShown(null)
     build.then((mesh) => {
-      if (current) viewport.current?.setAdapter(mesh, cadSource)
+      if (!current) return
+      viewport.current?.setAdapter(mesh, cadSource)
+      if (cadSource === 'feature') setFeatureShown(mesh)
     }).catch((failure) => {
       if (!current) return
       const message = failure?.message ?? String(failure)
@@ -1122,7 +1133,7 @@ export default function App() {
             </div>}
             {workspace === 'cad' && cadSource === 'adapter' && <CadPanel dimensions={preview?.plan.adapter?.after ?? dimensions} onApply={applyDimensions} onExport={exportAdapter}
               building={cadBuilding || !ready} locked={Boolean(preview)} exporting={stepExporting} error={cadError} />}
-            {workspace === 'cad' && cadSource === 'feature' && <FeaturePanel spec={preview?.plan.features?.after ?? features} onChange={changeFeatures} onExport={exportAdapter}
+            {workspace === 'cad' && cadSource === 'feature' && <FeaturePanel spec={preview?.plan.features?.after ?? features} onChange={changeFeatures} stats={featureStats} onExport={exportAdapter}
               building={cadBuilding || !ready} exporting={stepExporting} error={cadError} locked={Boolean(preview)} />}
             {traceOpened && <div hidden={workspace !== 'cad' || cadSource !== 'trace'}>
               <Suspense fallback={<p className="mode-copy">Loading trace tools…</p>}>

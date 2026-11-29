@@ -70,6 +70,7 @@ test('decodeProject reads a feature part, and older projects start from the exam
   assert.equal(result.cadSource, 'feature')
   assert.deepEqual(result.features, { steps })
   assert.throws(() => decodeProject(JSON.stringify(project({ features: { steps: [{ ...steps[0], op: 'cut' }] } })), context), /invalid feature part\. Step 1/)
+  assert.equal(decodeProject(JSON.stringify(project({ features: { steps, material: 'pla' } })), context).features.material, 'pla')
 })
 
 test('decodeProject rejects malformed projects', () => {

@@ -409,6 +409,9 @@ struct PartStepsArgs {
     expected_revision: u64,
     #[schemars(schema_with = "part_steps_schema")]
     steps: Value,
+    #[schemars(description = "Optional material for the part's mass: aluminium, steel, stainless, abs, pla or nylon. Keeps the current material when omitted.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    material: Option<String>,
     #[schemars(description = REQUEST_ID)]
     #[serde(skip_serializing_if = "Option::is_none")]
     request_id: Option<String>,
@@ -433,7 +436,8 @@ fn part_steps_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
                 "height": { "type": "number", "description": "cylinder height." },
                 "axis": { "enum": ["x", "y", "z"], "description": "cylinder axis." },
                 "profile": { "type": "object", "description": "extrude: {shape: rect, width, height}, {shape: circle, diameter} or {shape: polygon, points: [[x, y], ...]}, centred on at." },
-                "distance": { "type": "number", "description": "extrude: distance along Z, negative goes down. edge: fillet radius or chamfer size in mm." },
+                "plane": { "enum": ["XY", "XZ", "YZ"], "description": "extrude: the sketch plane through at. XY (default) pushes along Z; XZ pushes along Y with width along X and height along Z; YZ pushes along X with width along Y and height along Z." },
+                "distance": { "type": "number", "description": "extrude: distance along the plane normal (Z, Y or X), negative goes the other way. edge: fillet radius or chamfer size in mm." },
                 "kind": { "enum": ["fillet", "chamfer"], "description": "edge: round or bevel." },
                 "edges": { "enum": ["all", "top", "bottom", "vertical"], "description": "edge: which edges of the part so far; top and bottom are in its highest and lowest XY plane, vertical are parallel to Z." },
                 "depth": { "type": ["number", "null"], "description": "hole depth from the top of the part so far; null cuts through." },
@@ -480,7 +484,7 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Read a part in the open Assembly Lab workbench. flange-adapter returns its committed dimensions and adapter revision; traced-part returns the traced view sizes, solid type, any problem, whether its solid is built, and the project revision; feature-part returns its ordered steps and the project revision.",
+        description = "Read a part in the open Assembly Lab workbench. flange-adapter returns its committed dimensions and adapter revision; traced-part returns the traced view sizes, solid type, any problem, whether its solid is built, and the project revision; feature-part returns its ordered steps, its volume, area and mass once built, and the project revision.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_body(&self, Parameters(args): Parameters<BodyArgs>) -> CallToolResult {
@@ -543,7 +547,7 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Replace the feature part's ordered steps (box, cylinder, extrude, hole and edge finish, each body with a Boolean op) and show it in CAD mode. Read get_body with id feature-part first and send the whole list back with your edits; the part rebuilds from the first step. The steps are checked and built before anything changes. Returns the steps and the built size in mm. One Undo step.",
+        description = "Replace the feature part's ordered steps (box, cylinder, extrude, hole and edge finish, each body with a Boolean op) and show it in CAD mode. Read get_body with id feature-part first and send the whole list back with your edits; the part rebuilds from the first step. The steps are checked and built before anything changes. Returns the steps, the built size in mm and the part's volume, surface area and mass. One Undo step.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     async fn set_part_steps(&self, Parameters(args): Parameters<PartStepsArgs>) -> CallToolResult {

@@ -42,7 +42,7 @@ export function planChanges(changes, state, { joints, teachEnd }) {
       adapter = next
       summary.push('adapter ' + Object.entries(patch).map(([key, value]) => key + ' ' + value).join(', '))
     } else if (type === 'part_steps') {
-      const next = { steps: change.steps }
+      const next = { ...features, steps: change.steps }
       const problem = validateFeatures(next)
       if (problem) throw bad('INVALID_STEPS', problem.message)
       features = next
@@ -122,6 +122,7 @@ export function createChangeCommands({ joints, teachEnd, fps, read, effects, wai
     if (job.plan.features) {
       body.part = { steps: job.plan.features.after.steps.map((step, index) => ({ index: index + 1, id: step.id, type: step.type, summary: describeStep(step) })) }
       if (job.featureMesh) body.part.size_mm = boundingSize(job.featureMesh.positions)
+      if (job.featureMesh?.volume !== undefined) body.part.volume_mm3 = Math.round(job.featureMesh.volume * 10) / 10
     }
     if (job.plan.view) {
       const tcp = effects.tcpAt(job.plan.pose)
