@@ -642,7 +642,7 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Play taught motion in Teach mode's timeline so the user can watch it: a preview's motion with preview_id, otherwise the project's. Changes nothing in the project. Returns each keyframe's time, motion, joints and TCP position, and whether each linear move could be followed. Needs at least two poses.",
+        description = "Play taught motion in Teach mode's timeline so the user can watch it: a preview's motion with preview_id, otherwise the project's. Changes nothing in the project. Returns each keyframe's time, motion, joints and TCP position, whether each linear move could be followed, and collisions: where the arm runs into its own base, shoulder or upper arm or the floor, by frame and seconds. Needs at least two poses.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     async fn preview_motion(&self, Parameters(args): Parameters<MotionArgs>) -> CallToolResult {

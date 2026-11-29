@@ -132,7 +132,8 @@ export function Inspector({ selected, transform, viewport, pose, setJoint, isola
   )
 }
 
-export function Timeline({ frame, playing, setFrame, setPlaying, lastFrame, markers, trackName, canPlay }) {
+// hits: collision intervals ({ from, to, what, with }) drawn as red bands on the ruler.
+export function Timeline({ frame, playing, setFrame, setPlaying, lastFrame, markers, trackName, canPlay, hits = [] }) {
   const track = useRef(null)
   function seek(event) {
     const rect = track.current.getBoundingClientRect()
@@ -167,6 +168,8 @@ export function Timeline({ frame, playing, setFrame, setPlaying, lastFrame, mark
               setFrame(Math.max(0, Math.min(lastFrame, changes[event.key])))
             }}
           />
+          {hits.map((hit) => <span key={hit.what + hit.with + hit.from} className="ruler-hit" title={hit.what + ' hits ' + hit.with}
+            style={{ left: `${hit.from / lastFrame * 100}%`, width: `max(3px, ${(hit.to - hit.from) / lastFrame * 100}%)` }} />)}
           {markers.map((item) => (
             <div key={item.frame} className="keyframe" style={{ left: `${item.frame / lastFrame * 100}%` }}>
               <span>{item.frame}</span>

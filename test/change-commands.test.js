@@ -32,6 +32,7 @@ function workbench({ build, buildFeatures } = {}) {
         return 'MCP changes'
       },
       play: (keys) => { screen.played = keys },
+      collisions: (keys) => keys.length > 1 ? [{ from: 45, to: 60, what: 'Wrist 2', with: 'Floor' }] : [],
       tcpAt: (angles) => ({ position: [angles[0], 0, 0], rotation: [0, 0, 0] }),
     },
   })
@@ -184,4 +185,14 @@ test('a save_pose change can make a linear move, and preview_motion reports it',
   const motion = commands.preview_motion({ preview_id: preview.preview_id })
   assert.deepEqual(motion.keyframes.map((key) => key.motion), [undefined, 'linear'])
   await assert.rejects(commands.preview_changes({ expected_revision: 7, changes: [{ type: 'joint_angles', angles: { J1: 1 } }, { type: 'save_pose', motion: 'arc' }] }), { code: 'INVALID_MOTION' })
+})
+
+test('preview_motion reports where the motion collides, in frames and seconds', async () => {
+  const { commands } = workbench()
+  const preview = await commands.preview_changes({ expected_revision: 7, changes: [
+    { type: 'joint_angles', angles: { J1: 0 } }, { type: 'save_pose', frame: 0 },
+    { type: 'joint_angles', angles: { J2: -10 } }, { type: 'save_pose', frame: 90 },
+  ] })
+  const motion = commands.preview_motion({ preview_id: preview.preview_id })
+  assert.deepEqual(motion.collisions, [{ from: 45, to: 60, what: 'Wrist 2', with: 'Floor', from_s: 1.5, to_s: 2 }])
 })

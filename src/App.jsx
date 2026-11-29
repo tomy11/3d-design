@@ -97,6 +97,9 @@ export default function App() {
   taughtRef.current = taught
   // Solved linear moves for each taught keyframe list (see motion.js), kept per list.
   const linearMoves = useRef(new WeakMap())
+  // Collisions of each taught keyframe list over the whole timeline, kept per list.
+  const teachHits = useRef(new WeakMap())
+  const [teachClearance, setTeachClearance] = useState(null)
   const workspaceRef = useRef(workspace)
   workspaceRef.current = workspace
   const [toolValues, setToolValues] = useState(null)
@@ -220,6 +223,7 @@ export default function App() {
       buildAdapter: (dimensions) => runCad('mesh', dimensions),
       buildFeatures: (spec) => runCad('mesh', spec, 'feature'),
       linearMoves: (keys) => linearMotion(keys)?.segments ?? [],
+      collisions: (keys) => teachCollisions(keys) ?? [],
       tcpAt: (angles) => viewport.current.tcpAt(angles),
       show: showPreview,
       clear: discardPreview,
@@ -322,6 +326,18 @@ export default function App() {
       linearMoves.current.set(keys, solved)
     }
     return solved
+  }
+
+  // Where taught motion runs the arm into itself or the floor: [{ from, to, what, with }], checked
+  // once per keyframe list. Null without poses or before the viewport is ready.
+  function teachCollisions(keys) {
+    if (!keys.length || !viewport.current) return null
+    let hits = teachHits.current.get(keys)
+    if (!hits) {
+      hits = viewport.current.checkTeachClearance((at) => sampleKeys(keys, at), teachEnd)
+      teachHits.current.set(keys, hits)
+    }
+    return hits
   }
 
   // A program's pose at a frame: on the straight line inside linear moves, interpolated otherwise.
@@ -858,6 +874,27 @@ export default function App() {
       if (workspace === 'teach' || workspace === 'pick') setToolValues(api.toolReadout())
     }
   }, [ready, frame, shownPose, workspace])
+  // Checks the taught motion shown in Teach mode after the panel has drawn, so editing stays smooth.
+  useEffect(() => {
+    if (!ready || workspace !== 'teach' || !shownTaught.length) {
+      setTeachClearance(null)
+      return
+    }
+    const cached = teachHits.current.get(shownTaught)
+    if (cached) {
+      setTeachClearance({ keys: shownTaught, collisions: cached })
+      return
+    }
+    setTeachClearance({ keys: shownTaught, checking: true })
+    const timer = setTimeout(() => {
+      try {
+        setTeachClearance({ keys: shownTaught, collisions: teachCollisions(shownTaught) })
+      } catch (failure) {
+        setTeachClearance({ keys: shownTaught, error: failure?.message ?? String(failure) })
+      }
+    }, 60)
+    return () => clearTimeout(timer)
+  }, [ready, workspace, shownTaught])
   useEffect(() => {
     const api = viewport.current
     if (!api || workspace !== 'pick') return
@@ -1117,6 +1154,10 @@ export default function App() {
                 </div>}
                 {!ready && <div className="render-error" role="status">{error ? 'The UR10e model could not load. Reload the page in a browser with WebGL 2 enabled.' : 'Loading UR10e CAD…'}</div>}
                 {workspace === 'inspect' && explosion > 0 && <label className="explosion-slider">Separation <input type="range" aria-label="Part separation" min="0.05" max="1" step="0.01" value={explosion} onChange={(event) => changeExplosion(Number(event.target.value))} /></label>}
+                {workspace === 'teach' && (() => {
+                  const now = teachClearance?.collisions?.filter((hit) => frame >= hit.from && frame <= hit.to) ?? []
+                  return now.length > 0 && <span className="collision-chip" role="status">{now.map((hit) => hit.what + ' hits ' + hit.with).join(' · ')}</span>
+                })()}
                 {(workspace === 'inspect' || workspace === 'teach') && isolated && <button className="isolation-chip" onClick={() => setIsolated(null)}><Focus size={13} /> {parts[isolated].name} isolated <X size={13} /></button>}
                 <div className="viewport-overlay">
                   <span className="view-label">{viewLabels[view]} <i /> {section.enabled ? 'Section' : workspace === 'service' ? 'Cutaway' : workspace === 'inspect' && wireframe ? 'Wireframe' : 'Solid'}</span>
@@ -1142,6 +1183,7 @@ export default function App() {
             {!lowerDockVisible ? null : workspace === 'service' ? <ServiceFooter joint={serviceJoint} /> : <Timeline frame={frame} playing={playing} setFrame={seek}
               setPlaying={(value) => value ? togglePlayback() : setPlaying(false)} lastFrame={lastFrame} canPlay={canPlay}
               trackName={workspace === 'teach' ? 'Taught poses' : workspace === 'pick' ? 'Pick & place' : 'Joint motion'}
+              hits={workspace === 'teach' ? teachClearance?.collisions ?? [] : workspace === 'pick' ? clearance?.collisions ?? [] : []}
               markers={workspace === 'teach' ? shownTaught.map((key) => ({ ...key, name: key.motion === 'linear' ? 'Linear move' : 'Saved pose' })) : program}
             />}
           </div>
@@ -1179,7 +1221,7 @@ export default function App() {
             </div>}
             {(workspace === 'teach' || workspace === 'pick') && <ToolFrame values={toolValues} axes={showAxes} setAxes={setShowAxes} pick={workspace === 'pick'}
               onTarget={workspace === 'teach' && ready && !preview ? moveTcp : null} />}
-            {workspace === 'teach' && <TeachPanels pose={shownPose} setJoint={setJoint} frame={frame} ready={ready && !preview} onJog={jogTcp} tcpControl={tcpControl} setTcpControl={setTcpControl} keys={shownTaught} onSeek={(at) => { setPlaying(false); seek(at) }} onSave={savePose} onDelete={deletePose} onMotion={(at, motion) => setMotion(at, motion)} segments={workspace === 'teach' ? linearMotion(shownTaught)?.segments ?? [] : []} />}
+            {workspace === 'teach' && <TeachPanels pose={shownPose} setJoint={setJoint} frame={frame} ready={ready && !preview} onJog={jogTcp} tcpControl={tcpControl} setTcpControl={setTcpControl} keys={shownTaught} onSeek={(at) => { setPlaying(false); seek(at) }} onSave={savePose} onDelete={deletePose} clearance={teachClearance?.keys === shownTaught ? teachClearance : null} onMotion={(at, motion) => setMotion(at, motion)} segments={workspace === 'teach' ? linearMotion(shownTaught)?.segments ?? [] : []} />}
             {workspace === 'pick' && <PickPanel frame={frame} seek={(at) => { setPlaying(false); seek(at) }}
               mount={toolMount} onMount={setToolMount} retarget={retarget} onRetarget={setRetarget} clearance={clearance} />}
             {workspace === 'service' && <ServicePanels joint={serviceJoint} setJoint={setServiceJoint} separation={separation} setSeparation={setSeparation}

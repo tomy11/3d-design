@@ -858,6 +858,31 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       dirty = true
       return intervals
     },
+    // Runs taught motion and reports when the arm runs into itself or the floor. The forearm is tested
+    // against the base; the wrist links against the base, shoulder and upper arm. Links next to each
+    // other always touch, so they are not tested together. Returns [{ from, to, what, with }].
+    checkTeachClearance(sample, frames) {
+      const saved = pivots.map((joint) => T.MathUtils.radToDeg(joint.rotation.z))
+      const meshesOf = (id) => {
+        const meshes = []
+        linkVisuals[id].traverse((node) => { if (node.isMesh && !node.userData.hitArea) meshes.push(node) })
+        return meshes
+      }
+      const obstacle = (id, name) => nodeObstacle(name, linkVisuals[id])
+      const run = (movers, obstacles) => checkClearance({
+        root: plant, movers, obstacles, floorY: floor.position.y, frames, setFrame: (frame) => robot.setAngles(sample(frame)),
+      })
+      const intervals = [
+        ...run([{ label: 'Forearm', meshes: meshesOf('forearm') }], [obstacle('base', 'Robot base')]),
+        ...run(
+          [{ label: 'Wrist 1', meshes: meshesOf('wrist1') }, { label: 'Wrist 2', meshes: meshesOf('wrist2') }, { label: 'Tool flange', meshes: meshesOf('wrist3') }],
+          [obstacle('base', 'Robot base'), obstacle('shoulder', 'Shoulder'), obstacle('upperarm', 'Upper arm')],
+        ),
+      ].sort((a, b) => a.from - b.from || a.what.localeCompare(b.what))
+      robot.setAngles(saved)
+      dirty = true
+      return intervals
+    },
     setExplosion(amount, reframe = false) {
       dirty = true
       explosion = amount

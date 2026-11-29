@@ -239,6 +239,8 @@ export function createChangeCommands({ joints, teachEnd, fps, read, effects, wai
       }),
       // How each linear move went: status linear, or unreachable / flip with the frame, played as a joint move.
       linear_moves: effects.linearMoves?.(keys) ?? [],
+      // Where the arm runs into itself or the floor, by frame and time.
+      collisions: (effects.collisions?.(keys) ?? []).map((hit) => ({ ...hit, from_s: Math.round(hit.from / fps * 1000) / 1000, to_s: Math.round(hit.to / fps * 1000) / 1000 })),
     }
   }
 
