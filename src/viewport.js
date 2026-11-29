@@ -8,6 +8,7 @@ import { loadGripper, makePickCell, pinchOffset } from './pick-cell'
 import { boxObstacle, checkClearance, nodeObstacle } from './clearance'
 import { solvePose } from './ik'
 import { solveLinearMoves } from './motion'
+import { createSketchOverlay } from './sketch-overlay'
 import modelNotice from '../public/models/ur10e-license.txt?raw'
 import gripperNotice from '../public/models/robotiq-license.txt?raw'
 
@@ -525,6 +526,26 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
   updateSelection(selected)
 
   const raycaster = new T.Raycaster()
+  // Click-to-draw extrude outlines in CAD mode (see sketch-overlay.js).
+  const sketch = createSketchOverlay({ scene, camera, render: () => { dirty = true } })
+  function ndcOf(event) {
+    const rect = renderer.domElement.getBoundingClientRect()
+    return new T.Vector2((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2)
+  }
+  function sketchMove(event) {
+    if (sketch.active()) sketch.pointer(ndcOf(event))
+  }
+  function sketchKey(event) {
+    if (!sketch.active() || event.target.closest?.('input, select, textarea')) return
+    const action = { Enter: sketch.finish, Escape: sketch.cancel, Backspace: sketch.undoPoint }[event.key]
+    if (!action) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    action()
+  }
+  renderer.domElement.addEventListener('pointermove', sketchMove)
+  renderer.domElement.addEventListener('dblclick', () => sketch.finish())
+  window.addEventListener('keydown', sketchKey, { capture: true })
   let pointerDown
   function begin(event) {
     if (event.button !== 0) return
@@ -536,6 +557,10 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
     if (!start || start.gizmo || event.button !== 0 || Math.hypot(start.x - event.clientX, start.y - event.clientY) > 5) return
     const rect = renderer.domElement.getBoundingClientRect()
     const pointer = new T.Vector2((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2)
+    if (sketch.active()) {
+      sketch.click(pointer)
+      return
+    }
     raycaster.setFromCamera(pointer, camera)
     const intersections = (object) => raycaster.intersectObject(object).find(({ object: hit, point }) =>
       effectivelyVisible(hit) && (!measuring || !hit.userData.hitArea) && (!renderer.clippingPlanes.length || sectionPlane.distanceToPoint(point) >= -0.000001))
@@ -684,6 +709,27 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       fittingAdapter = false
       dirty = true
     },
+    // Starts drawing an outline on a sketch plane and turns the camera to face it. options are
+    // sketch-overlay's: { plane, at, points, snap, size, onChange, onFinish, onCancel }.
+    startSketch(options) {
+      if (measuring) {
+        measuring = false
+        clearMeasurement()
+      }
+      const done = () => { renderer.domElement.style.cursor = '' }
+      const facing = sketch.start({
+        ...options,
+        onFinish: (points) => { done(); options.onFinish?.(points) },
+        onCancel: () => { done(); options.onCancel?.() },
+      })
+      view(facing)
+      renderer.domElement.style.cursor = 'crosshair'
+      return facing
+    },
+    finishSketch: () => sketch.finish(),
+    cancelSketch: () => sketch.cancel(),
+    undoSketchPoint: () => sketch.undoPoint(),
+    sketching: () => sketch.active(),
     setMeasure(enabled) {
       measuring = enabled
       renderer.domElement.style.cursor = enabled ? 'crosshair' : ''
@@ -718,6 +764,7 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
     },
     restoreTransform: setTransform,
     setWorkspace(next) {
+      if (next !== 'cad') sketch.cancel()
       workspace = next
       dirty = true
       const servicing = next === 'service'
@@ -960,6 +1007,7 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
     },
     dispose() {
       renderer.setAnimationLoop(null)
+      window.removeEventListener('keydown', sketchKey, { capture: true })
       observer.disconnect()
       orbit.dispose()
       gizmo.dispose()

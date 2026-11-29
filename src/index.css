@@ -290,6 +290,9 @@ input[type="range"] { width: 100%; accent-color: var(--accent); cursor: ew-resiz
 .pose-list li.failing { box-shadow: inset 3px 0 0 #e0687c; }
 .ruler-hit { position: absolute; top: 0; bottom: 0; background: #e5684c55; border-left: 1px solid #e5684c; border-right: 1px solid #e5684c; pointer-events: none; }
 .collision-chip { position: absolute; z-index: 2; bottom: 46px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 32px); padding: 6px 10px; border: 1px solid #e5684c; border-radius: 6px; background: #3a1f1c; color: #ffd6cc; font-size: 12px; font-weight: 600; pointer-events: none; }
+.feature-draw { grid-column: 1 / -1; display: grid; gap: 6px; }
+.feature-draw .mode-copy { margin: 0; }
+.feature-draw-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .cad-error { font-size: 13px; background: #492832; color: #ffc8d0; border-radius: 5px; padding: 7px 9px; }
 .workbench-tools, .section-controls { display: grid; gap: 9px; }
 .measurement-result { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 7px 8px; border: 1px solid var(--selected-line); background: var(--selected); border-radius: 5px; }

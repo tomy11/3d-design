@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowDown, ArrowUp, Box, Copy, Cylinder, Download, FlipHorizontal2, Layers, Plus, RotateCcw, Square, Squircle, Trash2, CircleDot } from 'lucide-react'
+import { ArrowDown, ArrowUp, Box, Copy, Cylinder, Download, FlipHorizontal2, Layers, PenLine, Plus, RotateCcw, Square, Squircle, Trash2, CircleDot } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { bodyTypes, defaultMaterial, describeStep, edgeSelections, featureLabels, holeCentres, materials, modifierTypes, newFeatureStep, nextFeatureId, partProperties, sketchPlanes, validateFeatures } from './feature-spec'
 
@@ -38,21 +38,26 @@ function parsePoints(text) {
 
 // The ordered steps of a feature part, and an editor for the selected step.
 // onChange(spec, label) commits a change (one Undo step); the part rebuilds from the first step.
-// stats: { volume, area, size } of the built part, or null while it builds.
-export function FeaturePanel({ spec, onChange, onExport, building, exporting, error, stats, locked = false }) {
+// stats: { volume, area, size } of the built part, or null while it builds. sketch draws an outline in the
+// viewport: { start(options), finish(), undo(), cancel() } with sketch-overlay's options.
+export function FeaturePanel({ spec, onChange, onExport, building, exporting, error, stats, sketch, locked = false }) {
   const { steps } = spec
   const [selected, setSelected] = useState(0)
   const index = Math.min(selected, steps.length - 1)
   const step = steps[index]
   const [draft, setDraft] = useState(step)
   const [texts, setTexts] = useState({})
+  // The outline being drawn in the viewport, or null when not drawing.
+  const [drawing, setDrawing] = useState(null)
   useEffect(() => { setDraft(step); setTexts({}) }, [step])
+  // Leaving the step, or the panel, ends any drawing.
+  useEffect(() => () => sketch?.cancel(), [step, sketch])
 
   const draftSpec = { ...spec, steps: steps.map((item, at) => (at === index ? draft : item)) }
   const changed = JSON.stringify(draft) !== JSON.stringify(step)
   const draftProblem = changed ? validateFeatures(draftSpec) : null
   const failing = failingStep(draftProblem?.message ?? error)
-  const disabled = building || locked
+  const disabled = building || locked || Boolean(drawing)
 
   function commit(next, label, select = index) {
     setSelected(select)
@@ -108,6 +113,23 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
         {Object.entries(options).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
       </select>
     </label>
+  }
+
+  // Draws a new outline on this step's sketch plane through its position; Apply step keeps it.
+  function startDrawing() {
+    setDrawing([])
+    sketch.start({
+      plane: draft.plane ?? 'XY', at: draft.at, points: [],
+      size: Math.max(60, ...(stats?.size ?? [0])) * 1.6,
+      onChange: (points) => setDrawing(points),
+      onFinish: (points) => {
+        setDrawing(null)
+        if (points.length < 3) return
+        setTexts(({ points: _old, ...rest }) => rest)
+        setDraft((current) => ({ ...current, profile: { shape: 'polygon', points } }))
+      },
+      onCancel: () => setDrawing(null),
+    })
   }
 
   function fields() {
@@ -214,6 +236,18 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
       {number('Distance', ['distance'], { hint: 'Negative distances go down from the sketch plane.' })}
       {profile.shape === 'rect' && <>{number('Width (' + (draft.plane === 'YZ' ? 'Y' : 'X') + ')', ['profile', 'width'], { min: 0.1 })}{number('Height (' + (draft.plane && draft.plane !== 'XY' ? 'Z' : 'Y') + ')', ['profile', 'height'], { min: 0.1 })}</>}
       {profile.shape === 'circle' && number('Diameter', ['profile', 'diameter'], { min: 0.1 })}
+      <div className="feature-draw">
+        {drawing ? <>
+          <p className="mode-copy">Click on the grid to add corners ({drawing.length} so far). Click the first corner, double-click or press Enter to finish; Backspace removes the last corner; Esc cancels.</p>
+          <div className="feature-draw-buttons">
+            <Button type="button" size="sm" disabled={drawing.length < 3} onClick={() => sketch.finish()}>Finish outline</Button>
+            <Button type="button" size="sm" variant="outline" disabled={!drawing.length} onClick={() => sketch.undo()}>Undo corner</Button>
+            <Button type="button" size="sm" variant="outline" onClick={() => sketch.cancel()}>Cancel</Button>
+          </div>
+        </> : <Button type="button" size="sm" variant="outline" className="w-full" disabled={building || locked || !sketch} onClick={startDrawing}>
+          <PenLine size={14} /> Draw outline in the viewport
+        </Button>}
+      </div>
       {profile.shape === 'polygon' && <label className="feature-points"><span>Points ({(draft.plane === 'YZ' ? 'y, z' : draft.plane === 'XZ' ? 'x, z' : 'x, y')} per line, around Position)</span>
         <textarea rows={5} disabled={disabled} value={texts.points ?? pointsText(profile.points)}
           onChange={(event) => { setTexts({ ...texts, points: event.target.value }); setDraft(set(draft, ['profile', 'points'], parsePoints(event.target.value))) }} />

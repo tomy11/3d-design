@@ -530,6 +530,17 @@ export default function App() {
     return change.label
   }
 
+  // Drawing an extrude outline in the viewport: 1 mm steps, or 5 mm with Snap on.
+  const featureSketch = useMemo(() => ready ? {
+    start: (options) => {
+      const facing = viewport.current?.startSketch({ ...options, snap: snap ? 5 : 1 })
+      if (facing) setView(facing)
+    },
+    finish: () => viewport.current?.finishSketch(),
+    undo: () => viewport.current?.undoSketchPoint(),
+    cancel: () => viewport.current?.cancelSketch(),
+  } : null, [ready, snap])
+
   // One Undo step per committed change to the part's steps.
   function changeFeatures(next, label) {
     recordChange({ type: 'features', label: 'part ' + label, before: featuresRef.current, after: next })
@@ -1211,7 +1222,7 @@ export default function App() {
             </div>}
             {workspace === 'cad' && cadSource === 'adapter' && <CadPanel dimensions={preview?.plan.adapter?.after ?? dimensions} onApply={applyDimensions} onExport={exportAdapter}
               building={cadBuilding || !ready} locked={Boolean(preview)} exporting={stepExporting} error={cadError} />}
-            {workspace === 'cad' && cadSource === 'feature' && <FeaturePanel spec={preview?.plan.features?.after ?? features} onChange={changeFeatures} stats={featureStats} onExport={exportAdapter}
+            {workspace === 'cad' && cadSource === 'feature' && <FeaturePanel spec={preview?.plan.features?.after ?? features} onChange={changeFeatures} stats={featureStats} sketch={featureSketch} onExport={exportAdapter}
               building={cadBuilding || !ready} exporting={stepExporting} error={cadError} locked={Boolean(preview)} />}
             {traceOpened && <div hidden={workspace !== 'cad' || cadSource !== 'trace'}>
               <Suspense fallback={<p className="mode-copy">Loading trace tools…</p>}>
