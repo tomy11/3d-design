@@ -242,7 +242,7 @@ async fn call_bridge(call: BridgeCall) -> BridgeReply {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct BodyArgs {
-    #[schemars(description = "Body ID. Defaults to flange-adapter.")]
+    #[schemars(description = "Body ID: flange-adapter (the default) or traced-part.")]
     id: Option<String>,
 }
 
@@ -322,6 +322,21 @@ struct HistoryArgs {
     request_id: Option<String>,
 }
 
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct StepArgs {
+    #[schemars(description = "Project session ID returned by get_body or get_robot_pose.")]
+    project_id: String,
+    #[schemars(description = "Current project revision returned by get_robot_pose or get_body with id traced-part.")]
+    expected_revision: u64,
+    #[schemars(description = "flange-adapter or traced-part. Defaults to the part shown in CAD mode.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
+    #[schemars(description = REQUEST_ID)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+}
+
 fn dimension_patch_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "type": "object",
@@ -359,7 +374,7 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Read the committed dimensions, units, revision and project session ID of the flange adapter in the open Assembly Lab workbench.",
+        description = "Read a part in the open Assembly Lab workbench. flange-adapter returns its committed dimensions and adapter revision; traced-part returns the traced view sizes, solid type, any problem, whether its solid is built, and the project revision.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_body(&self, Parameters(args): Parameters<BodyArgs>) -> CallToolResult {
@@ -412,6 +427,29 @@ impl AssemblyLab {
     )]
     async fn redo(&self, Parameters(args): Parameters<HistoryArgs>) -> CallToolResult {
         call_tool("redo", json!(args)).await
+    }
+    #[tool(
+        description = "Build the traced part's solid from the outline traced in the open project, and show it in CAD mode. Read get_body with id traced-part first to see its sizes and any problem. Returns the built size in millimetres.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    async fn build_trace_solid(&self, Parameters(args): Parameters<HistoryArgs>) -> CallToolResult {
+        call_tool("build_trace_solid", json!(args)).await
+    }
+
+    #[tool(
+        description = "Export a part as a STEP solid into ~/Documents/Assembly Lab Exports, named with the time and revision. Returns the file path, its size and the number of solids. A traced part must be built and up to date first.",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
+    )]
+    async fn export_step(&self, Parameters(args): Parameters<StepArgs>) -> CallToolResult {
+        call_tool("export_step", json!(args)).await
+    }
+
+    #[tool(
+        description = "Export the open workspace's scene and its motion as a GLB into ~/Documents/Assembly Lab Exports, named with the time and revision. Works in Inspect, Teach, Pick & Place and Service modes. Returns the file path and size.",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
+    )]
+    async fn export_glb(&self, Parameters(args): Parameters<HistoryArgs>) -> CallToolResult {
+        call_tool("export_glb", json!(args)).await
     }
 }
 

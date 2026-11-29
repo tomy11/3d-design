@@ -13,8 +13,9 @@ import { useTraceWorkbench } from './useTraceWorkbench'
 import { createAdapterCommands } from './adapter-commands'
 import { useDesktopMcp } from './desktop-mcp'
 import { createRobotCommands } from './robot-commands'
+import { createPartCommands } from './part-commands'
 import { runCad } from './adapter-client'
-import { decodeProject, desktop, openNativeProject, readBrowserProject, saveProject, saveStep } from './project-file'
+import { decodeProject, desktop, openNativeProject, readBrowserProject, saveGlb, saveProject, saveStep, writeExport } from './project-file'
 import { createViewport } from './viewport'
 
 // The trace workbench (image tracing, straightening, mesh tools) loads the first time it is opened.
@@ -134,10 +135,46 @@ export default function App() {
       tcpAt: (angles) => viewport.current.tcpAt(angles),
     },
   })
+  // Refs, so a call right after build_trace_solid sees the solid it built before React re-renders.
+  const builtTraceRef = useRef(null)
+  builtTraceRef.current = traced.traceSpec
+  const cadSourceRef = useRef(cadSource)
+  cadSourceRef.current = cadSource
+  const partCommands = createPartCommands({
+    read: () => {
+      const built = builtTraceRef.current
+      const result = traced.traceResult
+      return {
+        revision: editRevision.current, workspace: workspaceRef.current, cadSource: cadSourceRef.current,
+        trace: { result, built, upToDate: Boolean(built && result.spec) && JSON.stringify(built) === JSON.stringify(result.spec) },
+      }
+    },
+    effects: {
+      buildTrace: (spec) => runCad('mesh', spec, 'trace'),
+      showTrace: (spec) => {
+        builtTraceRef.current = spec
+        cadSourceRef.current = 'trace'
+        setCadSource('trace')
+        switchWorkspace('cad')
+        traced.build()
+        setNotice('Traced part built via MCP.')
+      },
+      step: (body) => body === 'traced-part' ? runCad('step', builtTraceRef.current, 'trace') : runCad('step', adapterCommands.get_body().dimensions),
+      sceneGlb,
+      write: async (kind, data, stem, revision) => {
+        const saved = await writeExport(kind, data, stem, revision)
+        setNotice('Exported ' + saved.path.split('/').pop() + ' via MCP.')
+        return saved
+      },
+    },
+  })
   const rotateMcpProjectId = useDesktopMcp(ready, {
     get_scene: () => ({ revision: editRevision.current, ...viewport.current.sceneReadout(cadSource) }),
     get_robot_pose: () => ({ revision: editRevision.current, ...viewport.current.robotPoseReadout() }),
-    get_body: (args) => adapterCommands.get_body(args),
+    get_body: (args) => args?.id === 'traced-part' ? partCommands.tracedBody() : adapterCommands.get_body(args),
+    build_trace_solid: (args) => partCommands.build_trace_solid(args),
+    export_step: (args) => partCommands.export_step(args),
+    export_glb: (args) => partCommands.export_glb(args),
     set_adapter_dimensions: async (args) => {
       const before = adapterCommands.getSnapshot().revision
       const body = await adapterCommands.set_adapter_dimensions(args)
@@ -686,19 +723,26 @@ export default function App() {
     setView(name)
   }
 
+  // The open workspace's scene and motion as a GLB: { buffer, stem, seconds }.
+  async function sceneGlb() {
+    const duration = workspace === 'teach' && taught.length < 2 ? 0 : lastFrame
+    const scene = await viewport.current.export({
+      service: workspace === 'service',
+      pick: workspace === 'pick',
+      clipName: workspace === 'teach' ? 'Taught UR10e motion' : workspace === 'pick' ? 'UR10e pick and place' : 'UR10e motion preview',
+      duration,
+      sample: (at) => sampleProgram(program, at),
+    })
+    return { ...scene, seconds: workspace === 'service' ? 0 : duration / fps }
+  }
+
   async function exportScene() {
     if (!viewport.current || exporting) return
     setExporting(true)
     setNotice('')
     try {
-      await viewport.current.export({
-        service: workspace === 'service',
-        pick: workspace === 'pick',
-        clipName: workspace === 'teach' ? 'Taught UR10e motion' : workspace === 'pick' ? 'UR10e pick and place' : 'UR10e motion preview',
-        duration: workspace === 'teach' && taught.length < 2 ? 0 : lastFrame,
-        sample: (at) => sampleProgram(program, at),
-      })
-      setNotice(workspace === 'service' ? 'Concept joint drive exported as GLB.' : 'UR10e exported as GLB.')
+      const scene = await sceneGlb()
+      if (await saveGlb(scene.buffer, scene.stem)) setNotice(workspace === 'service' ? 'Concept joint drive exported as GLB.' : 'UR10e exported as GLB.')
     } catch (failure) {
       console.error(failure)
       setNotice('The GLB export failed. Please try again.')

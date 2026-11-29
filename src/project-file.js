@@ -31,6 +31,26 @@ export async function saveProject(project) {
   return true
 }
 
+// Raw bytes and their kind and name in headers, so large files are not turned into JSON.
+async function sendExport(command, kind, data, stem, extra = {}) {
+  const { invoke } = await import('@tauri-apps/api/core')
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data)
+  return invoke(command, bytes, { headers: { 'x-export-kind': kind, 'x-export-stem': stem, ...extra } })
+}
+
+// Saves a GLB from the workbench: a save dialog on the desktop, a download in the browser.
+export async function saveGlb(buffer, stem) {
+  if (desktop) return sendExport('save_glb', 'glb', buffer, stem)
+  download(buffer, stem + '.glb', 'model/gltf-binary')
+  return true
+}
+
+// Writes an MCP export into the desktop export folder and returns { path, bytes }.
+export async function writeExport(kind, data, stem, revision) {
+  if (!desktop) throw Object.assign(new Error('Exports through MCP need the desktop app.'), { code: 'DESKTOP_ONLY' })
+  return sendExport('write_export', kind, data, stem, { 'x-export-revision': String(revision) })
+}
+
 export async function saveStep(document, name = 'flange-adapter.step') {
   if (desktop) return command('save_step', { document, name })
   download(document, name, 'model/step')

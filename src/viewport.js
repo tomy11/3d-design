@@ -874,8 +874,7 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       if (service) {
         snapshot.scale.setScalar(1)
         const file = await exporter.parseAsync(snapshot, { binary: true, onlyVisible: false })
-        download(file, 'concept-joint-drive.glb')
-        return
+        return { buffer: file, stem: 'concept-joint-drive' }
       }
       const excluded = [drive.root.name, toolAxes.name]
       if (!pick) excluded.push(pickCell.stations.name, pickCell.gripper.name)
@@ -899,7 +898,7 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       } finally {
         showWarning(workspace === 'pick' && collisionFrames.has(robotFrame))
       }
-      download(buffer, pick ? 'ur10e-pick-and-place.glb' : 'universal-robots-ur10e.glb')
+      return { buffer, stem: pick ? 'ur10e-pick-and-place' : 'universal-robots-ur10e' }
     },
     dispose() {
       renderer.setAnimationLoop(null)
@@ -930,11 +929,3 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
   }
 }
 
-function download(buffer, name) {
-  const url = URL.createObjectURL(new Blob([buffer], { type: 'model/gltf-binary' }))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = name
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
-}

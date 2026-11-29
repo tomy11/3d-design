@@ -52,12 +52,21 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 <mac-user>@<
 - `save_pose` บันทึกท่าที่แสดงในโหมด Teach เป็น keyframe ที่ `frame` (0–120 ที่ 30 FPS ไม่ระบุใช้ตำแหน่ง playhead) ทับ keyframe เดิมที่เฟรมนั้น และเลื่อน playhead ไปที่เฟรมนั้น ผลลัพธ์มีเฟรม มุม และจำนวนท่าทั้งหมด Undo จะคืนทั้งรายการท่าและท่าที่แสดงก่อนบันทึก
 - `undo` และ `redo` ย้อนหรือทำซ้ำการแก้ล่าสุดของโปรเจกต์ ไม่ว่าจะแก้จากหน้าจอหรือผ่าน MCP ผลลัพธ์บอกชื่อการแก้ revision ใหม่ และว่ายัง Undo หรือ Redo ต่อได้หรือไม่
 
-คำสั่งที่แก้โปรเจกต์ทุกคำสั่งรับ `request_id` แบบไม่บังคับ ให้ตั้งค่าใหม่ทุกครั้งที่แก้ หาก client ส่งคำขอเดิมซ้ำหลัง timeout ด้วย `request_id` และ arguments เดิม จะได้ผลลัพธ์ครั้งแรกโดยไม่แก้ซ้ำ ส่วน `request_id` เดิมที่มี arguments ต่างไปจะได้ `REQUEST_ID_REUSED` การแก้ที่ล้มเหลวไม่ถูกจำไว้ จึงส่งคำขอเดิมใหม่ได้หลังแก้สาเหตุ
+- `get_body` ด้วย `{"id":"traced-part"}` คืนสถานะชิ้นที่ลอกจากรูป ได้แก่ ชนิด Solid (`extrude`, `revolve` หรือ `views`), ขนาดของแต่ละมุมมองเป็นมิลลิเมตร, คำเตือน, ปัญหาที่ทำให้ยังสร้างไม่ได้ (`problem`), สถานะ Solid (`not_built`, `built` หรือ `out_of_date`) และ revision ของโปรเจกต์
+- `build_trace_solid` รับ `project_id` และ `expected_revision` แล้วสร้าง Solid จากเส้นที่ลอกไว้ในโปรเจกต์ เปิดโหมด CAD ให้เห็นชิ้นงาน และคืนขนาดที่สร้างได้จริงเป็นมิลลิเมตร หากยังลอกไม่ครบจะได้ `TRACE_INVALID` พร้อมเหตุผล การนำเข้ารูปและแก้เส้นยังทำจากหน้าจอ
+- `export_step` ส่งออก STEP ของ `body` (`flange-adapter` หรือ `traced-part` ไม่ระบุใช้ชิ้นที่เลือกในโหมด CAD) ชิ้นที่ลอกต้องสร้างแล้วและตรงกับเส้นล่าสุด ผลลัพธ์มี path ของไฟล์ ขนาด และจำนวน Solid ในไฟล์
+- `export_glb` ส่งออกฉากและการเคลื่อนไหวของโหมดที่เปิดอยู่ (Inspect, Teach, Pick & Place หรือ Service) เป็น GLB ผลลัพธ์มี path ขนาด และความยาวแอนิเมชันเป็นวินาที
+
+ไฟล์ที่ส่งออกผ่าน MCP อยู่ใน `~/Documents/Assembly Lab Exports` ตั้งชื่อเป็นชื่อชิ้นงาน เวลา UTC และ revision เช่น `flange-adapter-20261129T115042Z-r0.step` client เลือกตำแหน่งหรือชื่อไฟล์เองไม่ได้ ส่วนปุ่ม Export บนหน้าจอยังเปิดหน้าต่างให้เลือกที่บันทึกตามเดิม
+
+คำสั่งที่แก้โปรเจกต์หรือเขียนไฟล์ทุกคำสั่งรับ `request_id` แบบไม่บังคับ ให้ตั้งค่าใหม่ทุกครั้งที่แก้ หาก client ส่งคำขอเดิมซ้ำหลัง timeout ด้วย `request_id` และ arguments เดิม จะได้ผลลัพธ์ครั้งแรกโดยไม่แก้ซ้ำ ส่วน `request_id` เดิมที่มี arguments ต่างไปจะได้ `REQUEST_ID_REUSED` การแก้ที่ล้มเหลวไม่ถูกจำไว้ จึงส่งคำขอเดิมใหม่ได้หลังแก้สาเหตุ
 
 `get_scene` และ `get_robot_pose` ใช้ revision ของรายการแก้ไขที่เข้าประวัติและการปรับมุมข้อต่อโดยตรง การเลื่อนเฟรมหรือเปลี่ยนมุมกล้องใช้ revision เดิม ส่วน `get_body` ใช้ revision ของอะแดปเตอร์สำหรับส่งให้ `set_adapter_dimensions`
 
 หากได้ `APP_UNAVAILABLE` ให้เปิดแอปเดสก์ท็อป หากได้ `APP_STARTING` ให้รอ Workbench โหลดเสร็จแล้วลองอ่านอีกครั้ง
 
 หากได้ `REVISION_CONFLICT` หรือ `PROJECT_CONFLICT` ให้อ่านใหม่ก่อนแก้อีกครั้ง ใช้ `get_body` สำหรับมิติอะแดปเตอร์ และ `get_robot_pose` สำหรับท่าแขน การบันทึกท่า Undo และ Redo
+
+รหัสข้อผิดพลาดของคำสั่งชิ้นงานและการส่งออก: `TRACE_INVALID`, `BUILD_FAILED`, `SOLID_NOT_BUILT`, `SOLID_OUT_OF_DATE` (ให้เรียก `build_trace_solid` ใหม่), `BODY_NOT_FOUND` และ `SCENE_NOT_EXPORTABLE` (โหมด CAD ใช้ `export_step`) การส่งออกตรวจ revision ทั้งก่อนและหลังสร้างไฟล์ หากโปรเจกต์เปลี่ยนระหว่างนั้นจะได้ `REVISION_CONFLICT` และไม่มีไฟล์ถูกเขียน
 
 รหัสข้อผิดพลาดอื่นของคำสั่งท่าแขน: `INVALID_ANGLES` (ชื่อข้อต่อหรือมุมไม่ถูกต้อง), `INVALID_FRAME`, `NOT_IN_TEACH_MODE` (ให้เรียก `set_joint_angles` ก่อน `save_pose`), `NOTHING_TO_UNDO`, `NOTHING_TO_REDO` และ `WORKBENCH_BUSY` (ระหว่างสร้างชิ้น CAD ให้ลองใหม่อีกครั้ง)
