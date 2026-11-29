@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { ArrowDown, ArrowUp, Box, Cylinder, Download, Layers, Plus, RotateCcw, Square, Squircle, Trash2, CircleDot } from 'lucide-react'
+import { ArrowDown, ArrowUp, Box, Copy, Cylinder, Download, FlipHorizontal2, Layers, Plus, RotateCcw, Square, Squircle, Trash2, CircleDot } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { defaultMaterial, describeStep, edgeSelections, featureLabels, holeCentres, materials, modifierTypes, newFeatureStep, nextFeatureId, partProperties, sketchPlanes, validateFeatures } from './feature-spec'
+import { bodyTypes, defaultMaterial, describeStep, edgeSelections, featureLabels, holeCentres, materials, modifierTypes, newFeatureStep, nextFeatureId, partProperties, sketchPlanes, validateFeatures } from './feature-spec'
 
 const addable = [
   { type: 'box', icon: Box },
@@ -9,6 +9,8 @@ const addable = [
   { type: 'extrude', icon: Square },
   { type: 'hole', icon: CircleDot },
   { type: 'edge', icon: Squircle },
+  { type: 'pattern', icon: Copy },
+  { type: 'mirror', icon: FlipHorizontal2 },
 ]
 const isModifier = (step) => modifierTypes.includes(step?.type)
 const opLabels = { new: 'New body', fuse: 'Add (fuse)', cut: 'Subtract (cut)', intersect: 'Keep overlap (intersect)' }
@@ -60,7 +62,10 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
   function add(type) {
     const id = nextFeatureId(steps)
     const at = index + 1
-    commit([...steps.slice(0, at), newFeatureStep(type, id), ...steps.slice(at)], 'added ' + featureLabels[type].toLowerCase() + ' step', at)
+    const step = newFeatureStep(type, id)
+    // A pattern repeats the nearest body above it; a mirror starts with the whole part.
+    if (type === 'pattern') step.source = steps.slice(0, at).findLast((item) => bodyTypes.includes(item.type) && item.op !== 'intersect')?.id ?? step.source
+    commit([...steps.slice(0, at), step, ...steps.slice(at)], 'added ' + featureLabels[type].toLowerCase() + ' step', at)
   }
 
   // The first body is a new body and every later body combines with the part.
@@ -107,6 +112,38 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
 
   function fields() {
     if (!draft) return null
+    // Body steps above this one that a pattern or mirror can repeat.
+    const sources = Object.fromEntries(steps.slice(0, index).filter((item) => bodyTypes.includes(item.type) && item.op !== 'intersect')
+      .map((item) => [item.id, steps.indexOf(item) + 1 + '. ' + featureLabels[item.type] + ' (' + item.id + ')']))
+    if (draft.type === 'mirror') {
+      return <>
+        {choice('Mirror', ['source'], { part: 'Whole part so far', ...sources })}
+        {choice('Across plane', ['plane'], { YZ: 'YZ (flips X)', XZ: 'XZ (flips Y)', XY: 'XY (flips Z)' })}
+        {number('Plane offset', ['offset'], { hint: 'Where the mirror plane sits along its normal, in mm.' })}
+      </>
+    }
+    if (draft.type === 'pattern') {
+      return <>
+        {choice('Repeat', ['source'], sources)}
+        <label><span>Pattern</span>
+          <select value={draft.kind} disabled={disabled} onChange={(event) => {
+            const { id, type, source, count } = draft
+            setDraft(event.target.value === 'linear' ? { id, type, source, kind: 'linear', count, spacing: [20, 0, 0] } : { id, type, source, kind: 'circular', count, axis: 'z', centre: [0, 0, 0], angle: 360 })
+          }}>
+            <option value="linear">In a line</option>
+            <option value="circular">Around an axis</option>
+          </select>
+        </label>
+        {number('Count (with original)', ['count'], { min: 2, step: 1 })}
+        <span />
+        {draft.kind === 'linear' ? <>
+          {number('Spacing X', ['spacing', 0])}{number('Spacing Y', ['spacing', 1])}{number('Spacing Z', ['spacing', 2])}
+        </> : <>
+          {choice('Axis', ['axis'], { z: 'Z', x: 'X', y: 'Y' })}{number('Angle', ['angle'], { min: 1, hint: '360 spaces the copies evenly around the axis.' })}
+          {number('Centre X', ['centre', 0])}{number('Centre Y', ['centre', 1])}{number('Centre Z', ['centre', 2])}
+        </>}
+      </>
+    }
     if (draft.type === 'edge') {
       return <>
         {choice('Finish', ['kind'], { fillet: 'Round (fillet)', chamfer: 'Bevel (chamfer)' })}
@@ -215,6 +252,7 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
         }}>
           <h3 className="feature-editor-title">Step {index + 1}: {featureLabels[step.type]} <small>{step.id}</small></h3>
           <div className="cad-dimensions">{fields()}</div>
+          {step.type === 'pattern' && <p className="mode-copy">Copies the chosen body and adds or cuts each copy the way that body does.</p>}
           {step.type === 'edge' && <p className="mode-copy">Top and bottom edges lie in the highest and lowest flat faces of the part so far.</p>}
           {step.type === 'hole' && <p className="mode-copy">Cuts {holeCentres(step).length === 1 ? 'one hole' : holeCentres(step).length + ' holes'} down from the top of the part so far.</p>}
           {(draftProblem || error) && <p className="cad-error" role="alert">{draftProblem?.message ?? error}</p>}

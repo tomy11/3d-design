@@ -428,17 +428,23 @@ fn part_steps_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
             "required": ["id", "type"],
             "properties": {
                 "id": { "type": "string", "description": "Stable step ID such as s1." },
-                "type": { "enum": ["box", "cylinder", "extrude", "hole", "edge"] },
+                "type": { "enum": ["box", "cylinder", "extrude", "hole", "edge", "pattern", "mirror"] },
                 "op": { "enum": ["new", "fuse", "cut", "intersect"], "description": "Body steps: how the body combines with the part so far." },
                 "at": { "type": "array", "items": { "type": "number" }, "description": "Body steps: [x, y, z]; a box is centred on x, y with its bottom at z, a cylinder's base is at at, an extrude sketches on the XY plane at z. Hole steps: [x, y]." },
                 "size": { "type": "array", "items": { "type": "number" }, "description": "box: [x, y, z]." },
                 "diameter": { "type": "number", "description": "cylinder and hole diameter." },
                 "height": { "type": "number", "description": "cylinder height." },
-                "axis": { "enum": ["x", "y", "z"], "description": "cylinder axis." },
+                "axis": { "enum": ["x", "y", "z"], "description": "cylinder axis, or circular pattern axis." },
                 "profile": { "type": "object", "description": "extrude: {shape: rect, width, height}, {shape: circle, diameter} or {shape: polygon, points: [[x, y], ...]}, centred on at." },
-                "plane": { "enum": ["XY", "XZ", "YZ"], "description": "extrude: the sketch plane through at. XY (default) pushes along Z; XZ pushes along Y with width along X and height along Z; YZ pushes along X with width along Y and height along Z." },
+                "plane": { "enum": ["XY", "XZ", "YZ"], "description": "mirror: the plane to mirror across (YZ flips X, XZ flips Y, XY flips Z). extrude: the sketch plane through at. XY (default) pushes along Z; XZ pushes along Y with width along X and height along Z; YZ pushes along X with width along Y and height along Z." },
                 "distance": { "type": "number", "description": "extrude: distance along the plane normal (Z, Y or X), negative goes the other way. edge: fillet radius or chamfer size in mm." },
-                "kind": { "enum": ["fillet", "chamfer"], "description": "edge: round or bevel." },
+                "kind": { "enum": ["fillet", "chamfer", "linear", "circular"], "description": "edge: fillet or chamfer. pattern: linear or circular." },
+                "source": { "type": "string", "description": "pattern and mirror: the id of an earlier box, cylinder or extrude step (fuse or cut) to repeat; mirror also takes part for the whole part so far." },
+                "count": { "type": "integer", "description": "pattern: number of bodies including the original, 2 to 50." },
+                "spacing": { "type": "array", "items": { "type": "number" }, "description": "linear pattern: [dx, dy, dz] between neighbours in mm." },
+                "centre": { "type": "array", "items": { "type": "number" }, "description": "circular pattern: [x, y, z] the axis passes through." },
+                "angle": { "type": "number", "description": "circular pattern: total angle in degrees; 360 spaces copies evenly." },
+                "offset": { "type": "number", "description": "mirror: position of the mirror plane along its normal in mm." },
                 "edges": { "enum": ["all", "top", "bottom", "vertical"], "description": "edge: which edges of the part so far; top and bottom are in its highest and lowest XY plane, vertical are parallel to Z." },
                 "depth": { "type": ["number", "null"], "description": "hole depth from the top of the part so far; null cuts through." },
                 "pattern": { "type": "object", "description": "hole: {kind: single}, {kind: circle, count, diameter} or {kind: grid, count: [nx, ny], spacing: [dx, dy]}." }
@@ -547,7 +553,7 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Replace the feature part's ordered steps (box, cylinder, extrude, hole and edge finish, each body with a Boolean op) and show it in CAD mode. Read get_body with id feature-part first and send the whole list back with your edits; the part rebuilds from the first step. The steps are checked and built before anything changes. Returns the steps, the built size in mm and the part's volume, surface area and mass. One Undo step.",
+        description = "Replace the feature part's ordered steps (box, cylinder, extrude, hole, edge finish, pattern and mirror, each body with a Boolean op) and show it in CAD mode. Read get_body with id feature-part first and send the whole list back with your edits; the part rebuilds from the first step. The steps are checked and built before anything changes. Returns the steps, the built size in mm and the part's volume, surface area and mass. One Undo step.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     async fn set_part_steps(&self, Parameters(args): Parameters<PartStepsArgs>) -> CallToolResult {

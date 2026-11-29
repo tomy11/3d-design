@@ -3,7 +3,7 @@ import initCascade from 'replicad-opencascadejs'
 import cascadeWasm from 'replicad-opencascadejs/wasm?url'
 import { validateAdapter } from './adapter-spec'
 import { clipToAxis, validateTrace } from './trace-spec'
-import { featureLabels, holeCentres, validateFeatures } from './feature-spec'
+import { featureLabels, holeCentres, patternCopies, validateFeatures } from './feature-spec'
 
 let startup
 function init() {
@@ -217,6 +217,24 @@ function finishFeatureEdges(solid, step) {
   return next
 }
 
+const mirrorOrigins = { YZ: (offset) => [offset, 0, 0], XZ: (offset) => [0, offset, 0], XY: (offset) => [0, 0, offset] }
+
+// Repeats an earlier body step (pattern) or mirrors it or the whole part (mirror). Each copy is built
+// afresh from the source step, since transforming a shape frees the original.
+function repeatFeature(solid, step, steps) {
+  if (step.type === 'mirror' && step.source === 'part') {
+    return combine(solid, solid.clone().mirror(step.plane, mirrorOrigins[step.plane](step.offset)), 'fuse')
+  }
+  const source = steps.find(({ id }) => id === step.source)
+  const op = source.op === 'cut' ? 'cut' : 'fuse'
+  if (step.type === 'mirror') return combine(solid, featureBody(source).mirror(step.plane, mirrorOrigins[step.plane](step.offset)), op)
+  for (const copy of patternCopies(step)) {
+    const body = featureBody(source)
+    solid = combine(solid, copy.move ? body.translate(copy.move) : body.rotate(copy.turn, step.centre, axes[step.axis]), op)
+  }
+  return solid
+}
+
 // How many separate solids the part is now: 0 means nothing is left, more than 1 means it fell apart.
 function pieces(solid) {
   const solids = solid.solids
@@ -234,7 +252,8 @@ export async function runFeature(action, spec) {
     for (const [index, step] of spec.steps.entries()) {
       const name = 'Step ' + (index + 1) + ' (' + featureLabels[step.type] + ')'
       try {
-        solid = step.type === 'hole' ? cutHoles(solid, step) : step.type === 'edge' ? finishFeatureEdges(solid, step) : step.op === 'new' ? featureBody(step) : combine(solid, featureBody(step), step.op)
+        solid = step.type === 'hole' ? cutHoles(solid, step) : step.type === 'edge' ? finishFeatureEdges(solid, step)
+          : step.type === 'pattern' || step.type === 'mirror' ? repeatFeature(solid, step, spec.steps) : step.op === 'new' ? featureBody(step) : combine(solid, featureBody(step), step.op)
       } catch (cause) {
         throw new Error(name + ' could not be built. ' + (cause?.message ?? String(cause)))
       }

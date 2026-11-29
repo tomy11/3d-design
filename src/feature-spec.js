@@ -17,9 +17,16 @@
 //   edge      { kind: 'fillet' | 'chamfer', distance, edges }  distance is the fillet radius or the
 //             chamfer size; edges picks 'all', 'top' or 'bottom' (in the highest or lowest XY plane)
 //             or 'vertical' (parallel to Z)
+// Pattern and mirror steps repeat an earlier body step, combined the way that step was (fuse or cut):
+//   pattern   { source: id, kind: 'linear', count, spacing: [dx, dy, dz] }  copies 2..count, each one
+//             spacing further on; or { source, kind: 'circular', count, axis, centre: [x, y, z], angle }
+//             spread over angle degrees around an axis through centre (360 spaces them evenly)
+//   mirror    { source: id | 'part', plane: 'XY' | 'XZ' | 'YZ', offset }  a mirror image across the plane at
+//             offset along its normal; source 'part' mirrors the whole part so far and joins the two
 // Every step has a stable id (s1, s2, ...) and a type. The part may name a material for its mass.
 
-export const featureTypes = ['box', 'cylinder', 'extrude', 'hole', 'edge']
+export const featureTypes = ['box', 'cylinder', 'extrude', 'hole', 'edge', 'pattern', 'mirror']
+export const bodyTypes = ['box', 'cylinder', 'extrude']
 export const edgeSelections = { all: 'All edges', top: 'Top edges', bottom: 'Bottom edges', vertical: 'Vertical edges' }
 const edgeLimit = [0.1, 100]
 export const sketchPlanes = { XY: 'XY (top)', XZ: 'XZ (front)', YZ: 'YZ (side)' }
@@ -35,9 +42,9 @@ export const materials = {
 export const defaultMaterial = 'aluminium'
 export const featureOps = ['new', 'fuse', 'cut', 'intersect']
 export const featureLimits = { steps: 40, size: [0.1, 2000], position: 2000, points: 200, holes: 200 }
-export const featureLabels = { box: 'Box', cylinder: 'Cylinder', extrude: 'Extrude', hole: 'Hole', edge: 'Edges' }
+export const featureLabels = { box: 'Box', cylinder: 'Cylinder', extrude: 'Extrude', hole: 'Hole', edge: 'Edges', pattern: 'Pattern', mirror: 'Mirror' }
 // Steps that change an existing part rather than adding a body.
-export const modifierTypes = ['hole', 'edge']
+export const modifierTypes = ['hole', 'edge', 'pattern', 'mirror']
 
 export const featureDefaults = {
   steps: [
@@ -54,6 +61,8 @@ export function newFeatureStep(type, id) {
   if (type === 'cylinder') return { id, type, op: 'fuse', diameter: 20, height: 10, at: [0, 0, 10], axis: 'z' }
   if (type === 'extrude') return { id, type, op: 'fuse', profile: { shape: 'rect', width: 60, height: 8 }, distance: 6, at: [0, 0, 10] }
   if (type === 'edge') return { id, type, kind: 'fillet', distance: 1, edges: 'top' }
+  if (type === 'pattern') return { id, type, source: 's2', kind: 'linear', count: 3, spacing: [20, 0, 0] }
+  if (type === 'mirror') return { id, type, source: 'part', plane: 'YZ', offset: 0 }
   return { id, type: 'hole', diameter: 6, depth: null, at: [0, 0], pattern: { kind: 'single' } }
 }
 
@@ -87,10 +96,30 @@ export function holeCentres({ at, pattern }) {
   return [[x, y]]
 }
 
-// Why one step is not valid, or null. index is its place in the list.
-function stepProblem(step, index) {
+// Why one step is not valid, or null. index is its place in the list; earlier are the steps before it.
+function stepProblem(step, index, earlier = []) {
   if (!step || typeof step !== 'object' || !/^s\d{1,6}$/.test(step.id ?? '')) return 'needs an id such as s1.'
-  if (!featureTypes.includes(step.type)) return 'type must be box, cylinder, extrude, hole or edge.'
+  if (!featureTypes.includes(step.type)) return 'type must be box, cylinder, extrude, hole, edge, pattern or mirror.'
+  if (step.type === 'pattern' || step.type === 'mirror') {
+    if (index === 0) return 'a ' + step.type + ' needs a body before it.'
+    const source = earlier.find(({ id }) => id === step.source)
+    if (!(step.type === 'mirror' && step.source === 'part')) {
+      if (!source || !bodyTypes.includes(source.type)) return 'source must be the id of an earlier box, cylinder or extrude step' + (step.type === 'mirror' ? ', or part.' : '.')
+      if (source.op === 'intersect') return 'an intersect step cannot be repeated; use fuse or cut.'
+    }
+    if (step.type === 'mirror') {
+      if (!(step.plane in sketchPlanes)) return 'plane must be XY, XZ or YZ.'
+      return place(step.offset) ? null : 'offset must be a position in mm.'
+    }
+    if (!count(step.count, 50) || step.count < 2) return 'count must be a whole number from 2 to 50, the original included.'
+    if (step.kind === 'linear') {
+      return vector(step.spacing, 3, place) && step.spacing.some((value) => value !== 0) ? null : 'spacing must be [dx, dy, dz] in mm, not all zero.'
+    }
+    if (step.kind !== 'circular') return 'kind must be linear or circular.'
+    if (!['x', 'y', 'z'].includes(step.axis)) return 'axis must be x, y or z.'
+    if (!vector(step.centre, 3, place)) return 'centre must be [x, y, z] in mm.'
+    return finite(step.angle) && step.angle > 0 && step.angle <= 360 ? null : 'angle must be more than 0 and at most 360 degrees.'
+  }
   if (step.type === 'edge') {
     if (index === 0) return 'an edge finish needs a body before it.'
     if (!['fillet', 'chamfer'].includes(step.kind)) return 'kind must be fillet or chamfer.'
@@ -146,7 +175,7 @@ export function validateFeatures(spec) {
   if (steps.length > featureLimits.steps) return { step: null, message: 'A part can have at most ' + featureLimits.steps + ' steps.' }
   const seen = new Set()
   for (const [index, step] of steps.entries()) {
-    const problem = stepProblem(step, index)
+    const problem = stepProblem(step, index, steps.slice(0, index))
     if (problem) return { step: index, message: 'Step ' + (index + 1) + ': ' + problem }
     if (seen.has(step.id)) return { step: index, message: 'Step ' + (index + 1) + ': the id ' + step.id + ' is used twice.' }
     seen.add(step.id)
@@ -164,6 +193,10 @@ export function describeStep(step) {
     const shape = profile.shape === 'rect' ? mm(profile.width) + ' × ' + mm(profile.height) : profile.shape === 'circle' ? 'Ø' + mm(profile.diameter) : profile.points.length + '-point outline'
     return shape + ', ' + mm(step.distance) + ' mm' + (step.plane && step.plane !== 'XY' ? ' on ' + step.plane : '')
   }
+  if (step.type === 'pattern') {
+    return step.count + ' × ' + step.source + (step.kind === 'linear' ? ' every (' + step.spacing.map(mm).join(', ') + ') mm' : ' over ' + mm(step.angle) + '° around ' + step.axis.toUpperCase())
+  }
+  if (step.type === 'mirror') return (step.source === 'part' ? 'whole part' : step.source) + ' across ' + step.plane + (step.offset ? ' at ' + mm(step.offset) : '')
   if (step.type === 'edge') return (step.kind === 'fillet' ? 'R' + mm(step.distance) + ' round' : mm(step.distance) + ' mm chamfer') + ', ' + edgeSelections[step.edges].toLowerCase()
   const holes = holeCentres(step).length
   return (holes > 1 ? holes + ' × ' : '') + 'Ø' + mm(step.diameter) + ' ' + (step.depth === null ? 'through' : mm(step.depth) + ' deep')
@@ -177,4 +210,14 @@ export function partProperties(stats, material = defaultMaterial) {
     size_mm: stats.size, volume_mm3: round(stats.volume, 1), area_mm2: round(stats.area, 1),
     material, material_label: label, density_g_cm3: density, mass_g: round(stats.volume / 1000 * density, 2),
   }
+}
+
+// Where each copy of a pattern goes: [{ move: [dx, dy, dz] }] or [{ turn: degrees }], without the original.
+export function patternCopies(step) {
+  return Array.from({ length: step.count - 1 }, (_, index) => {
+    const n = index + 1
+    if (step.kind === 'linear') return { move: step.spacing.map((value) => value * n) }
+    const gap = step.angle >= 360 ? 360 / step.count : step.angle / (step.count - 1)
+    return { turn: gap * n }
+  })
 }
