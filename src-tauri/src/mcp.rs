@@ -242,7 +242,7 @@ async fn call_bridge(call: BridgeCall) -> BridgeReply {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct BodyArgs {
-    #[schemars(description = "Body ID: flange-adapter (the default) or traced-part.")]
+    #[schemars(description = "Body ID: flange-adapter (the default), traced-part or feature-part.")]
     id: Option<String>,
 }
 
@@ -329,7 +329,7 @@ struct StepArgs {
     project_id: String,
     #[schemars(description = "Current project revision returned by get_robot_pose or get_body with id traced-part.")]
     expected_revision: u64,
-    #[schemars(description = "flange-adapter or traced-part. Defaults to the part shown in CAD mode.")]
+    #[schemars(description = "flange-adapter, traced-part or feature-part. Defaults to the part shown in CAD mode.")]
     #[serde(skip_serializing_if = "Option::is_none")]
     body: Option<String>,
     #[schemars(description = REQUEST_ID)]
@@ -399,6 +399,47 @@ struct MotionArgs {
     preview_id: Option<String>,
 }
 
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PartStepsArgs {
+    #[schemars(description = "Project session ID returned by get_body with id feature-part.")]
+    project_id: String,
+    #[schemars(description = "Current project revision returned by get_body with id feature-part.")]
+    expected_revision: u64,
+    #[schemars(schema_with = "part_steps_schema")]
+    steps: Value,
+    #[schemars(description = REQUEST_ID)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+}
+
+fn part_steps_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "array",
+        "description": "The whole ordered step list, in mm with Z up. Steps run from the first; the first must be a body with op new. Keep each step's id when editing it.",
+        "minItems": 1,
+        "maxItems": 40,
+        "items": {
+            "type": "object",
+            "required": ["id", "type"],
+            "properties": {
+                "id": { "type": "string", "description": "Stable step ID such as s1." },
+                "type": { "enum": ["box", "cylinder", "extrude", "hole"] },
+                "op": { "enum": ["new", "fuse", "cut", "intersect"], "description": "Body steps: how the body combines with the part so far." },
+                "at": { "type": "array", "items": { "type": "number" }, "description": "Body steps: [x, y, z]; a box is centred on x, y with its bottom at z, a cylinder's base is at at, an extrude sketches on the XY plane at z. Hole steps: [x, y]." },
+                "size": { "type": "array", "items": { "type": "number" }, "description": "box: [x, y, z]." },
+                "diameter": { "type": "number", "description": "cylinder and hole diameter." },
+                "height": { "type": "number", "description": "cylinder height." },
+                "axis": { "enum": ["x", "y", "z"], "description": "cylinder axis." },
+                "profile": { "type": "object", "description": "extrude: {shape: rect, width, height}, {shape: circle, diameter} or {shape: polygon, points: [[x, y], ...]}, centred on at." },
+                "distance": { "type": "number", "description": "extrude distance along Z; negative goes down." },
+                "depth": { "type": ["number", "null"], "description": "hole depth from the top of the part so far; null cuts through." },
+                "pattern": { "type": "object", "description": "hole: {kind: single}, {kind: circle, count, diameter} or {kind: grid, count: [nx, ny], spacing: [dx, dy]}." }
+            }
+        }
+    })
+}
+
 fn dimension_patch_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "type": "object",
@@ -436,7 +477,7 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Read a part in the open Assembly Lab workbench. flange-adapter returns its committed dimensions and adapter revision; traced-part returns the traced view sizes, solid type, any problem, whether its solid is built, and the project revision.",
+        description = "Read a part in the open Assembly Lab workbench. flange-adapter returns its committed dimensions and adapter revision; traced-part returns the traced view sizes, solid type, any problem, whether its solid is built, and the project revision; feature-part returns its ordered steps and the project revision.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_body(&self, Parameters(args): Parameters<BodyArgs>) -> CallToolResult {
@@ -496,6 +537,14 @@ impl AssemblyLab {
     )]
     async fn build_trace_solid(&self, Parameters(args): Parameters<HistoryArgs>) -> CallToolResult {
         call_tool("build_trace_solid", json!(args)).await
+    }
+
+    #[tool(
+        description = "Replace the feature part's ordered steps (box, cylinder, extrude and hole, each body with a Boolean op) and show it in CAD mode. Read get_body with id feature-part first and send the whole list back with your edits; the part rebuilds from the first step. The steps are checked and built before anything changes. Returns the steps and the built size in mm. One Undo step.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    async fn set_part_steps(&self, Parameters(args): Parameters<PartStepsArgs>) -> CallToolResult {
+        call_tool("set_part_steps", json!(args)).await
     }
 
     #[tool(

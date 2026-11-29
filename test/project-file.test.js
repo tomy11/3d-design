@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { adapterDefaults } from '../src/adapter-spec.js'
+import { featureDefaults } from '../src/feature-spec.js'
 import { decodeProject } from '../src/project-file.js'
 import { decodeTrace, emptyTrace, serializeTrace } from '../src/trace-state.js'
 import { defaultTraceSettings } from '../src/trace.js'
@@ -60,6 +61,15 @@ test('decodeProject reads a traced part and its CAD source', () => {
   const result = decodeProject(JSON.stringify(project({ cadSource: 'trace', trace: tracedPart() })), context)
   assert.equal(result.cadSource, 'trace')
   assert.equal(result.traced.trace.views.front.scale.distance, 25)
+})
+
+test('decodeProject reads a feature part, and older projects start from the example part', () => {
+  assert.deepEqual(decodeProject(JSON.stringify(project()), context).features, featureDefaults)
+  const steps = [{ id: 's1', type: 'cylinder', op: 'new', diameter: 40, height: 8, at: [0, 0, 0], axis: 'z' }, { id: 's2', type: 'hole', diameter: 5, depth: 3, at: [0, 0], pattern: { kind: 'circle', count: 3, diameter: 20 } }]
+  const result = decodeProject(JSON.stringify(project({ cadSource: 'feature', features: { steps } })), context)
+  assert.equal(result.cadSource, 'feature')
+  assert.deepEqual(result.features, { steps })
+  assert.throws(() => decodeProject(JSON.stringify(project({ features: { steps: [{ ...steps[0], op: 'cut' }] } })), context), /invalid feature part\. Step 1/)
 })
 
 test('decodeProject rejects malformed projects', () => {

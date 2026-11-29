@@ -8,6 +8,8 @@ import { fps, persistTaughtProgram, pickProgram, readTaughtProgram, sampleProgra
 import { PickPanel, ServiceFooter, ServicePanels, TeachPanels, ToolFrame } from './ModePanels'
 import { gripperLicense, gripperSource } from './pick-cell'
 import { CadPanel, ViewPanel } from './CadPanel'
+import { FeaturePanel } from './FeaturePanel'
+import { featureDefaults } from './feature-spec'
 import { IconButton, Inspector, SceneTree, Timeline, parts, visibleParts } from './InspectPanels'
 import { useTraceWorkbench } from './useTraceWorkbench'
 import { createAdapterCommands } from './adapter-commands'
@@ -67,6 +69,12 @@ export default function App() {
   const [cadMeshBuilding, setCadMeshBuilding] = useState(false)
   const [cadError, setCadError] = useState('')
   const [cadSource, setCadSource] = useState('adapter')
+  // The feature part: an ordered list of steps, rebuilt from the first whenever a step changes.
+  const [features, setFeatures] = useState(featureDefaults)
+  const featuresRef = useRef(features)
+  featuresRef.current = features
+  // The mesh last built for a feature spec, so a part built by MCP is not built twice.
+  const featureMesh = useRef({ spec: null, mesh: null })
   const cadBuilding = cadMeshBuilding || (cadSource === 'adapter' && adapterBuilding)
   const [stepExporting, setStepExporting] = useState(false)
   const [snap, setSnap] = useState(false)
@@ -152,6 +160,7 @@ export default function App() {
       const result = traced.traceResult
       return {
         revision: editRevision.current, workspace: workspaceRef.current, cadSource: cadSourceRef.current,
+        features: featuresRef.current, busy: adapterCommands.getSnapshot().building,
         trace: { result, built, upToDate: Boolean(built && result.spec) && JSON.stringify(built) === JSON.stringify(result.spec) },
       }
     },
@@ -165,7 +174,16 @@ export default function App() {
         traced.build()
         setNotice('Traced part built via MCP.')
       },
-      step: (body) => body === 'traced-part' ? runCad('step', builtTraceRef.current, 'trace') : runCad('step', adapterCommands.get_body().dimensions),
+      buildFeatures: (spec) => buildFeatures(spec),
+      setFeatures: (spec) => {
+        changeFeatures(spec, 'steps via MCP')
+        cadSourceRef.current = 'feature'
+        setCadSource('feature')
+        switchWorkspace('cad')
+        setNotice('Part steps updated via MCP.')
+      },
+      step: (body) => body === 'traced-part' ? runCad('step', builtTraceRef.current, 'trace')
+        : body === 'feature-part' ? runCad('step', featuresRef.current, 'feature') : runCad('step', adapterCommands.get_body().dimensions),
       sceneGlb,
       write: async (kind, data, stem, revision) => {
         const saved = await writeExport(kind, data, stem, revision)
@@ -214,7 +232,8 @@ export default function App() {
   const rotateMcpProjectId = useDesktopMcp(ready, {
     get_scene: () => ({ revision: editRevision.current, ...viewport.current.sceneReadout(cadSource) }),
     get_robot_pose: () => ({ revision: editRevision.current, ...viewport.current.robotPoseReadout() }),
-    get_body: (args) => args?.id === 'traced-part' ? partCommands.tracedBody() : adapterCommands.get_body(args),
+    get_body: (args) => args?.id === 'traced-part' ? partCommands.tracedBody() : args?.id === 'feature-part' ? partCommands.featureBody() : adapterCommands.get_body(args),
+    set_part_steps: (args) => partCommands.set_part_steps(args),
     build_trace_solid: (args) => partCommands.build_trace_solid(args),
     export_step: (args) => partCommands.export_step(args),
     export_glb: (args) => partCommands.export_glb(args),
@@ -270,6 +289,14 @@ export default function App() {
   }
   poseRef.current = pose
   dragTcpRef.current = dragTcp
+
+  // Builds the feature part, reusing the mesh when this exact spec was just built.
+  async function buildFeatures(spec) {
+    if (featureMesh.current.spec === spec) return featureMesh.current.mesh
+    const mesh = await runCad('mesh', spec, 'feature')
+    featureMesh.current = { spec, mesh }
+    return mesh
+  }
 
   // The project pose in a given view, computed without waiting for a render.
   function projectPoseAt({ workspace: shown, frame: at, overrides: extra }) {
@@ -401,6 +428,10 @@ export default function App() {
     const value = undo ? change.before : change.after
     if (change.type === 'adapter') adapterCommands.restore(value)
     if (change.type === 'trace') traced.setTrace(value)
+    if (change.type === 'features') {
+      featuresRef.current = value
+      setFeatures(value)
+    }
     if (change.type === 'transform') viewport.current?.restoreTransform(change.id, value)
     if (change.type === 'visibility') setHidden(value)
     if (change.type === 'pose') {
@@ -444,6 +475,13 @@ export default function App() {
     return change.label
   }
 
+  // One Undo step per committed change to the part's steps.
+  function changeFeatures(next, label) {
+    recordChange({ type: 'features', label: 'part ' + label, before: featuresRef.current, after: next })
+    featuresRef.current = next
+    setFeatures(next)
+  }
+
   async function applyDimensions(next) {
     try {
       await adapterCommands.set_adapter_dimensions({ dimensions: next, expected_revision: adapterRevision })
@@ -456,9 +494,10 @@ export default function App() {
     setStepExporting(true)
     try {
       const tracing = cadSource === 'trace'
-      const document = tracing ? await runCad('step', traceSpec, 'trace') : await runCad('step', adapterCommands.get_body().dimensions)
-      if (await saveStep(document, tracing ? 'traced-part.step' : 'flange-adapter.step')) {
-        setNotice(tracing ? 'Traced part exported as STEP.' : 'Flange adapter exported as STEP.')
+      const featured = cadSource === 'feature'
+      const document = tracing ? await runCad('step', traceSpec, 'trace') : featured ? await runCad('step', features, 'feature') : await runCad('step', adapterCommands.get_body().dimensions)
+      if (await saveStep(document, tracing ? 'traced-part.step' : featured ? 'feature-part.step' : 'flange-adapter.step')) {
+        setNotice(tracing ? 'Traced part exported as STEP.' : featured ? 'Feature part exported as STEP.' : 'Flange adapter exported as STEP.')
       }
     } catch (failure) {
       setNotice(failure?.message ?? String(failure))
@@ -471,6 +510,8 @@ export default function App() {
     const snapshot = decodeProject(source, { modes: modes.map(({ id }) => id), parts: Object.keys(parts), joints })
     await traced.restore(snapshot.traced)
     setCadSource(snapshot.cadSource)
+    featuresRef.current = snapshot.features
+    setFeatures(snapshot.features)
     setToolMount(snapshot.pickTool.mounted)
     setRetarget(snapshot.pickTool.retarget)
     setPlaying(false)
@@ -533,7 +574,7 @@ export default function App() {
         workspace, frame, pose, taught, adapter: adapterCommands.get_body().dimensions, selected, hidden, isolated, expanded,
         grid, wireframe, snap, section, showAxes, explosion,
         service: { joint: serviceJoint, part: servicePart, hidden: serviceHidden, separation },
-        cadSource, trace: traced.serialize(), pickTool: { mounted: toolMount, retarget },
+        cadSource, trace: traced.serialize(), features, pickTool: { mounted: toolMount, retarget },
         ...viewport.current.captureScene(),
       })
       if (outcome) setNotice('Project saved.')
@@ -771,7 +812,8 @@ export default function App() {
     setClearance((previous) => ({ ...previous, checking: true }))
     async function mountAndCheck() {
       const tracing = cadSource === 'trace'
-      const mesh = !toolMount ? null : tracing ? (traceSpec ? await runCad('mesh', traceSpec, 'trace') : null) : adapterMesh ?? await runCad('mesh', dimensions)
+      const mesh = !toolMount ? null : tracing ? (traceSpec ? await runCad('mesh', traceSpec, 'trace') : null)
+        : cadSource === 'feature' ? await buildFeatures(features) : adapterMesh ?? await runCad('mesh', dimensions)
       if (!current) return
       const height = api.setToolPart(mesh, { turn: tracing && traceSpec?.mode === 'revolve' })
       const solved = retarget && height > 0 ? api.retargetProgram(pickProgram) : { keys: pickProgram, largestChange: 0, unreached: 0 }
@@ -780,7 +822,7 @@ export default function App() {
       api.setPose(sampleProgram(solved.keys, frameRef.current).map((angle, index) => overridesRef.current[index] ?? angle), frameRef.current)
       setToolValues(api.toolReadout())
       setClearance({
-        checking: false, height, collisions, missing: toolMount && !mesh, part: tracing ? 'traced part' : 'flange adapter',
+        checking: false, height, collisions, missing: toolMount && !mesh, part: tracing ? 'traced part' : cadSource === 'feature' ? 'feature part' : 'flange adapter',
         retargeted: solved.keys !== pickProgram, largestChange: solved.largestChange, unreached: solved.unreached,
       })
     }
@@ -791,7 +833,7 @@ export default function App() {
       setClearance({ checking: false, error: failure?.message ?? String(failure) })
     })
     return () => { current = false }
-  }, [ready, workspace, toolMount, retarget, cadSource, traceSpec, adapterMesh, dimensions])
+  }, [ready, workspace, toolMount, retarget, cadSource, traceSpec, adapterMesh, dimensions, features])
   useEffect(() => {
     viewport.current?.configureService(serviceJoint, separation, serviceHidden, servicePart)
   }, [ready, workspace, serviceJoint, separation, serviceHidden, servicePart])
@@ -814,22 +856,24 @@ export default function App() {
       return
     }
     viewport.current?.refitAdapter()
-    if (!tracing && (previewMesh || adapterMesh)) {
+    if (cadSource === 'adapter' && (previewMesh || adapterMesh)) {
       viewport.current?.setAdapter(previewMesh ?? adapterMesh, cadSource)
       setCadMeshBuilding(false)
       return
     }
     setCadMeshBuilding(true)
-    const build = tracing ? runCad('mesh', traceSpec, 'trace') : runCad('mesh', dimensions)
+    const build = tracing ? runCad('mesh', traceSpec, 'trace') : cadSource === 'feature' ? buildFeatures(features) : runCad('mesh', dimensions)
     build.then((mesh) => {
       if (current) viewport.current?.setAdapter(mesh, cadSource)
     }).catch((failure) => {
-      if (current) setCadError('Open CASCADE could not rebuild the solid. ' + (failure?.message ?? String(failure)))
+      if (!current) return
+      const message = failure?.message ?? String(failure)
+      setCadError(cadSource === 'feature' ? message : 'Open CASCADE could not rebuild the solid. ' + message)
     }).finally(() => {
       if (current) setCadMeshBuilding(false)
     })
     return () => { current = false }
-  }, [ready, workspace, dimensions, adapterMesh, previewMesh, cadSource, traceSpec])
+  }, [ready, workspace, dimensions, adapterMesh, previewMesh, cadSource, traceSpec, features])
 
   useEffect(() => {
     if (!playing) return
@@ -937,7 +981,7 @@ export default function App() {
           <div className="header-divider" />
           <div className="document-title">
             <span className="document-type">{isCad ? 'PART DESIGN' : 'ROBOT WORKCELL'}</span>
-            <h1>{isCad ? (cadSource === 'trace' ? 'Traced Part Workbench' : 'Flange Adapter Workbench') : 'UR10e Collaborative Robot'}</h1>
+            <h1>{isCad ? (cadSource === 'trace' ? 'Traced Part Workbench' : cadSource === 'feature' ? 'Feature Part Workbench' : 'Flange Adapter Workbench') : 'UR10e Collaborative Robot'}</h1>
           </div>
           <div className="header-actions">
             <input ref={fileInput} type="file" hidden accept=".assemblylab,application/json" onChange={(event) => {
@@ -1058,11 +1102,13 @@ export default function App() {
           <aside className="sidebar" aria-label="Workbench inspector" hidden={!inspectorVisible}>
             {showViewportPanel && <ViewPanel measure={measure} result={measurement} clearMeasurement={() => viewport.current?.clearMeasurement()} section={section} setSection={setSection} />}
             {workspace === 'cad' && <div className="cad-source section-axes" aria-label="Part source">
-              {[['adapter', 'Flange adapter'], ['trace', 'Trace image']].map(([id, label]) =>
+              {[['adapter', 'Flange adapter'], ['feature', 'Part steps'], ['trace', 'Trace image']].map(([id, label]) =>
                 <Button key={id} size="sm" variant="outline" aria-pressed={cadSource === id} onClick={() => setCadSource(id)}>{label}</Button>)}
             </div>}
             {workspace === 'cad' && cadSource === 'adapter' && <CadPanel dimensions={preview?.plan.adapter?.after ?? dimensions} onApply={applyDimensions} onExport={exportAdapter}
               building={cadBuilding || !ready} locked={Boolean(preview)} exporting={stepExporting} error={cadError} />}
+            {workspace === 'cad' && cadSource === 'feature' && <FeaturePanel spec={features} onChange={changeFeatures} onExport={exportAdapter}
+              building={cadBuilding || !ready} exporting={stepExporting} error={cadError} locked={Boolean(preview)} />}
             {traceOpened && <div hidden={workspace !== 'cad' || cadSource !== 'trace'}>
               <Suspense fallback={<p className="mode-copy">Loading trace tools…</p>}>
                 <TracePanel {...traced.panelProps} onBuild={traced.build} onExport={exportAdapter} building={cadBuilding || !ready} exporting={stepExporting}

@@ -1,0 +1,214 @@
+import { useEffect, useState } from 'react'
+import { ArrowDown, ArrowUp, Box, Cylinder, Download, Layers, Plus, RotateCcw, Square, Trash2, CircleDot } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { describeStep, featureLabels, holeCentres, newFeatureStep, nextFeatureId, validateFeatures } from './feature-spec'
+
+const addable = [
+  { type: 'box', icon: Box },
+  { type: 'cylinder', icon: Cylinder },
+  { type: 'extrude', icon: Square },
+  { type: 'hole', icon: CircleDot },
+]
+const opLabels = { new: 'New body', fuse: 'Add (fuse)', cut: 'Subtract (cut)', intersect: 'Keep overlap (intersect)' }
+
+const clone = (value) => JSON.parse(JSON.stringify(value))
+const get = (object, path) => path.reduce((value, key) => value?.[key], object)
+function set(object, path, value) {
+  const next = clone(object)
+  let target = next
+  for (const key of path.slice(0, -1)) target = target[key]
+  target[path.at(-1)] = value
+  return next
+}
+
+// The step number an error message points at ("Step 3: ..." or "Step 3 (Hole) ..."), from 0.
+export function failingStep(message) {
+  const match = /^Step (\d+)\b/.exec(message ?? '')
+  return match ? Number(match[1]) - 1 : null
+}
+
+const pointsText = (points) => points.map(([x, y]) => x + ', ' + y).join('\n')
+function parsePoints(text) {
+  return text.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => line.split(/[\s,]+/).map(Number))
+}
+
+// The ordered steps of a feature part, and an editor for the selected step.
+// onChange(spec, label) commits a change (one Undo step); the part rebuilds from the first step.
+export function FeaturePanel({ spec, onChange, onExport, building, exporting, error, locked = false }) {
+  const { steps } = spec
+  const [selected, setSelected] = useState(0)
+  const index = Math.min(selected, steps.length - 1)
+  const step = steps[index]
+  const [draft, setDraft] = useState(step)
+  const [texts, setTexts] = useState({})
+  useEffect(() => { setDraft(step); setTexts({}) }, [step])
+
+  const draftSpec = { steps: steps.map((item, at) => (at === index ? draft : item)) }
+  const changed = JSON.stringify(draft) !== JSON.stringify(step)
+  const draftProblem = changed ? validateFeatures(draftSpec) : null
+  const failing = failingStep(draftProblem?.message ?? error)
+  const disabled = building || locked
+
+  function commit(next, label, select = index) {
+    setSelected(select)
+    onChange({ steps: next }, label)
+  }
+
+  function add(type) {
+    const id = nextFeatureId(steps)
+    const at = index + 1
+    commit([...steps.slice(0, at), newFeatureStep(type, id), ...steps.slice(at)], 'added ' + featureLabels[type].toLowerCase() + ' step', at)
+  }
+
+  // The first body is a new body and every later body combines with the part.
+  const normalise = (list) => list.map((item, at) => item.type === 'hole' ? item : at === 0 ? { ...item, op: 'new' } : item.op === 'new' ? { ...item, op: 'fuse' } : item)
+
+  function move(offset) {
+    const to = index + offset
+    const next = [...steps]
+    ;[next[index], next[to]] = [next[to], next[index]]
+    commit(normalise(next), 'step order', to)
+  }
+
+  function remove() {
+    commit(normalise(steps.filter((_, at) => at !== index)), 'step deletion', Math.max(0, index - 1))
+  }
+
+  // A hole can never be first: it needs a body to cut.
+  const canMoveUp = index > 0 && !(index === 1 && step?.type === 'hole')
+  const canMoveDown = index < steps.length - 1 && !(index === 0 && steps[1]?.type === 'hole')
+  const canRemove = steps.length > 1 && !(index === 0 && steps[1]?.type === 'hole')
+
+  // A number field bound to a path in the draft. Blank or partial input stays as typed.
+  function number(label, path, { min, step: increment = 'any', hint } = {}) {
+    const key = path.join('.')
+    const value = texts[key] ?? String(get(draft, path) ?? '')
+    return <label key={key}>
+      <span>{label}</span>
+      <input type="number" inputMode="decimal" value={value} min={min} step={increment} disabled={disabled} title={hint}
+        onChange={(event) => {
+          setTexts({ ...texts, [key]: event.target.value })
+          setDraft(set(draft, path, event.target.value === '' ? NaN : Number(event.target.value)))
+        }} />
+    </label>
+  }
+
+  function choice(label, path, options) {
+    return <label key={path.join('.')}>
+      <span>{label}</span>
+      <select value={get(draft, path)} disabled={disabled} onChange={(event) => setDraft(set(draft, path, event.target.value))}>
+        {Object.entries(options).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+      </select>
+    </label>
+  }
+
+  function fields() {
+    if (!draft) return null
+    if (draft.type === 'hole') {
+      const pattern = draft.pattern
+      return <>
+        {number('Diameter', ['diameter'], { min: 0.1 })}
+        <label><span>Depth</span>
+          <span className="feature-depth">
+            <input type="number" inputMode="decimal" min="0.1" step="any" disabled={disabled || draft.depth === null}
+              value={draft.depth === null ? '' : texts.depth ?? String(draft.depth)}
+              onChange={(event) => { setTexts({ ...texts, depth: event.target.value }); setDraft({ ...draft, depth: event.target.value === '' ? NaN : Number(event.target.value) }) }} />
+            <label className="feature-check"><input type="checkbox" checked={draft.depth === null} disabled={disabled}
+              onChange={(event) => setDraft({ ...draft, depth: event.target.checked ? null : 5 })} /> Through</label>
+          </span>
+        </label>
+        {number('Centre X', ['at', 0])}
+        {number('Centre Y', ['at', 1])}
+        <label><span>Pattern</span>
+          <select value={pattern.kind} disabled={disabled} onChange={(event) => {
+            const kind = event.target.value
+            setDraft({ ...draft, pattern: kind === 'circle' ? { kind, count: 6, diameter: 40 } : kind === 'grid' ? { kind, count: [2, 2], spacing: [20, 20] } : { kind } })
+          }}>
+            <option value="single">Single hole</option>
+            <option value="circle">Bolt circle</option>
+            <option value="grid">Grid</option>
+          </select>
+        </label>
+        {pattern.kind === 'circle' && <>{number('Holes', ['pattern', 'count'], { min: 1, step: 1 })}{number('Circle diameter', ['pattern', 'diameter'], { min: 0.1 })}</>}
+        {pattern.kind === 'grid' && <>
+          {number('Columns', ['pattern', 'count', 0], { min: 1, step: 1 })}{number('Rows', ['pattern', 'count', 1], { min: 1, step: 1 })}
+          {number('Spacing X', ['pattern', 'spacing', 0], { min: 0 })}{number('Spacing Y', ['pattern', 'spacing', 1], { min: 0 })}
+        </>}
+      </>
+    }
+    const body = <>
+      {index === 0 ? <label><span>Boolean</span><input value={opLabels.new} disabled readOnly /></label>
+        : choice('Boolean', ['op'], { fuse: opLabels.fuse, cut: opLabels.cut, intersect: opLabels.intersect })}
+      <span />
+      {number('Position X', ['at', 0])}{number('Position Y', ['at', 1])}{number(draft.type === 'extrude' ? 'Sketch plane Z' : 'Base Z', ['at', 2])}
+      <span />
+    </>
+    if (draft.type === 'box') return <>{body}{number('Size X', ['size', 0], { min: 0.1 })}{number('Size Y', ['size', 1], { min: 0.1 })}{number('Size Z', ['size', 2], { min: 0.1 })}</>
+    if (draft.type === 'cylinder') return <>{body}{number('Diameter', ['diameter'], { min: 0.1 })}{number('Height', ['height'], { min: 0.1 })}{choice('Axis', ['axis'], { z: 'Z (up)', x: 'X', y: 'Y' })}</>
+    const { profile } = draft
+    return <>
+      {body}
+      <label><span>Sketch</span>
+        <select value={profile.shape} disabled={disabled} onChange={(event) => {
+          const shape = event.target.value
+          setDraft({ ...draft, profile: shape === 'rect' ? { shape, width: 30, height: 10 } : shape === 'circle' ? { shape, diameter: 20 } : { shape, points: [[-10, -5], [10, -5], [0, 10]] } })
+        }}>
+          <option value="rect">Rectangle</option>
+          <option value="circle">Circle</option>
+          <option value="polygon">Outline points</option>
+        </select>
+      </label>
+      {number('Distance', ['distance'], { hint: 'Negative distances go down from the sketch plane.' })}
+      {profile.shape === 'rect' && <>{number('Width', ['profile', 'width'], { min: 0.1 })}{number('Height', ['profile', 'height'], { min: 0.1 })}</>}
+      {profile.shape === 'circle' && number('Diameter', ['profile', 'diameter'], { min: 0.1 })}
+      {profile.shape === 'polygon' && <label className="feature-points"><span>Points (x, y per line, around Position)</span>
+        <textarea rows={5} disabled={disabled} value={texts.points ?? pointsText(profile.points)}
+          onChange={(event) => { setTexts({ ...texts, points: event.target.value }); setDraft(set(draft, ['profile', 'points'], parsePoints(event.target.value))) }} />
+      </label>}
+    </>
+  }
+
+  return (
+    <section className="panel mode-panel">
+      <div className="panel-heading mode-panel-title"><Layers size={16} /><h2>Part steps</h2><span className="object-count">{steps.length} {steps.length === 1 ? 'step' : 'steps'}</span></div>
+      <div className="mode-panel-body cad-form">
+        <ol className="pose-list feature-list" aria-label="Part steps">
+          {steps.map((item, at) => (
+            <li key={item.id} className={(at === index ? 'current ' : '') + (at === failing ? 'failing' : '')}>
+              <button className="pose-seek" onClick={() => setSelected(at)} aria-current={at === index}>
+                <strong>{at + 1}. {featureLabels[item.type]}{item.type !== 'hole' && at > 0 && item.op !== 'fuse' ? ' · ' + item.op : ''}</strong>
+                <span>{describeStep(item)}</span>
+              </button>
+            </li>
+          ))}
+        </ol>
+        <div className="feature-actions">
+          <Button size="icon" variant="ghost" aria-label="Move step up" disabled={disabled || !canMoveUp} onClick={() => move(-1)}><ArrowUp size={14} /></Button>
+          <Button size="icon" variant="ghost" aria-label="Move step down" disabled={disabled || !canMoveDown} onClick={() => move(1)}><ArrowDown size={14} /></Button>
+          <Button size="icon" variant="ghost" aria-label="Delete step" disabled={disabled || !canRemove} onClick={remove}><Trash2 size={14} /></Button>
+          <span className="feature-add-label"><Plus size={13} /> Add</span>
+          {addable.map(({ type, icon: Icon }) => (
+            <Button key={type} size="sm" variant="outline" disabled={disabled} onClick={() => add(type)} aria-label={'Add ' + featureLabels[type].toLowerCase() + ' step'}>
+              <Icon size={13} />{featureLabels[type]}
+            </Button>
+          ))}
+        </div>
+        {step && <form className="cad-form" noValidate onSubmit={(event) => {
+          event.preventDefault()
+          if (changed && !draftProblem && !disabled) commit(draftSpec.steps, featureLabels[draft.type].toLowerCase() + ' step')
+        }}>
+          <h3 className="feature-editor-title">Step {index + 1}: {featureLabels[step.type]} <small>{step.id}</small></h3>
+          <div className="cad-dimensions">{fields()}</div>
+          {step.type === 'hole' && <p className="mode-copy">Cuts {holeCentres(step).length === 1 ? 'one hole' : holeCentres(step).length + ' holes'} down from the top of the part so far.</p>}
+          {(draftProblem || error) && <p className="cad-error" role="alert">{draftProblem?.message ?? error}</p>}
+          <div className="cad-buttons">
+            <Button type="submit" disabled={!changed || Boolean(draftProblem) || disabled}>{building ? 'Building…' : 'Apply step'}</Button>
+            <Button type="button" variant="outline" aria-label="Revert step changes" title="Revert step changes" disabled={!changed || disabled} onClick={() => { setDraft(step); setTexts({}) }}><RotateCcw size={15} /></Button>
+          </div>
+        </form>}
+        <Button type="button" className="w-full" variant="outline" disabled={changed || disabled || exporting || Boolean(error)} onClick={onExport}><Download size={15} /> {exporting ? 'Preparing STEP…' : 'Export STEP solid'}</Button>
+        <p className="mode-copy">Steps run in order from the first. Editing an early step rebuilds every step after it.</p>
+      </div>
+    </section>
+  )
+}

@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { describeStep, featureDefaults, holeCentres, newFeatureStep, nextFeatureId, validateFeatures } from '../src/feature-spec.js'
+
+const box = { id: 's1', type: 'box', op: 'new', size: [10, 10, 10], at: [0, 0, 0] }
+const withStep = (step) => ({ steps: [box, { id: 's2', ...step }] })
+
+test('the default part and every new step type are valid', () => {
+  assert.equal(validateFeatures(featureDefaults), null)
+  for (const type of ['box', 'cylinder', 'extrude', 'hole']) {
+    assert.equal(validateFeatures({ steps: [...featureDefaults.steps, newFeatureStep(type, 's9')] }), null, type)
+  }
+})
+
+test('validateFeatures names the first bad step', () => {
+  assert.deepEqual(validateFeatures({ steps: [] }), { step: null, message: 'Add a body step to start the part.' })
+  assert.match(validateFeatures({ steps: [{ ...box, op: 'fuse' }] }).message, /^Step 1: the first body must use op new/)
+  assert.equal(validateFeatures(withStep({ type: 'box', op: 'new', size: [1, 1, 1], at: [0, 0, 0] })).step, 1)
+  assert.match(validateFeatures(withStep({ type: 'box', op: 'fuse', size: [1, 0, 1], at: [0, 0, 0] })).message, /size/)
+  assert.match(validateFeatures(withStep({ type: 'cylinder', op: 'cut', diameter: 4, height: 2, at: [0, 0, 0], axis: 'w' })).message, /axis/)
+  assert.match(validateFeatures(withStep({ type: 'extrude', op: 'cut', profile: { shape: 'polygon', points: [[0, 0], [1, 1], [2, 2]] }, distance: 3, at: [0, 0, 0] })).message, /no area/)
+  assert.match(validateFeatures(withStep({ type: 'extrude', op: 'cut', profile: { shape: 'rect', width: 2, height: 2 }, distance: 0, at: [0, 0, 0] })).message, /distance/)
+  assert.match(validateFeatures(withStep({ type: 'hole', diameter: 3, depth: 0, at: [0, 0], pattern: { kind: 'single' } })).message, /depth/)
+  assert.match(validateFeatures(withStep({ type: 'hole', diameter: 3, depth: null, at: [0, 0], pattern: { kind: 'grid', count: [20, 20], spacing: [1, 1] } })).message, /at most 200/)
+  assert.match(validateFeatures({ steps: [box, { ...box, op: 'fuse' }] }).message, /used twice/)
+  assert.match(validateFeatures({ steps: [{ id: 's1', type: 'hole', diameter: 3, depth: null, at: [0, 0], pattern: { kind: 'single' } }] }).message, /needs a body/)
+})
+
+test('a negative extrude distance is allowed for cuts going down', () => {
+  assert.equal(validateFeatures(withStep({ type: 'extrude', op: 'cut', profile: { shape: 'circle', diameter: 4 }, distance: -3, at: [0, 0, 10] })), null)
+})
+
+test('hole patterns place their centres around the step position', () => {
+  assert.deepEqual(holeCentres({ at: [5, 5], pattern: { kind: 'single' } }), [[5, 5]])
+  assert.deepEqual(holeCentres({ at: [0, 0], pattern: { kind: 'grid', count: [2, 2], spacing: [70, 40] } }), [[-35, -20], [-35, 20], [35, -20], [35, 20]])
+  const circle = holeCentres({ at: [10, 0], pattern: { kind: 'circle', count: 4, diameter: 20 } })
+  assert.equal(circle.length, 4)
+  assert.deepEqual(circle[0], [20, 0])
+  assert.ok(Math.abs(circle[1][0] - 10) < 1e-9 && Math.abs(circle[1][1] - 10) < 1e-9)
+})
+
+test('describeStep and nextFeatureId', () => {
+  assert.equal(describeStep(featureDefaults.steps[0]), '90 × 60 × 10 mm')
+  assert.equal(describeStep(featureDefaults.steps[3]), '4 × Ø6.6 through')
+  assert.equal(describeStep({ type: 'cylinder', diameter: 8, height: 20, axis: 'x' }), 'Ø8 × 20 mm, X axis')
+  assert.equal(nextFeatureId(featureDefaults.steps), 's5')
+  assert.equal(nextFeatureId([{ id: 's12' }, { id: 's3' }]), 's13')
+})

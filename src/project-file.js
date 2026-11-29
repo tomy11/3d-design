@@ -1,6 +1,7 @@
 import { validateAdapter, adapterFields } from './adapter-spec.js'
 import { driveIds } from './drive.js'
 import { decodeTrace } from './trace-state.js'
+import { featureDefaults, validateFeatures } from './feature-spec.js'
 
 export const PROJECT_EXTENSION = 'assemblylab'
 export const desktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -90,10 +91,13 @@ export function decodeProject(source, { modes, parts, joints }) {
   clause(integer(service?.joint, 0, 5) && between(service.separation, 0, 1) &&
     id(service.part, driveIds) && ids(service.hidden, driveIds), 'Invalid service settings.')
   // Traced parts were added later, so older projects have none.
-  clause(document.cadSource === undefined || ['adapter', 'trace'].includes(document.cadSource), 'Invalid CAD source.')
+  clause(document.cadSource === undefined || ['adapter', 'trace', 'feature'].includes(document.cadSource), 'Invalid CAD source.')
+  // Feature parts came later still; older projects start from the example part.
+  const featureProblem = document.features === undefined ? null : validateFeatures(document.features)
+  clause(!featureProblem, 'The project has an invalid feature part. ' + featureProblem?.message)
   // So was mounting a part on the tool flange in Pick & Place.
   const pickTool = document.pickTool ?? { mounted: false, retarget: false }
   clause([pickTool.mounted, pickTool.retarget].every((value) => typeof value === 'boolean'), 'Invalid tool mounting.')
   const traced = document.trace === undefined ? null : decodeTrace(document.trace)
-  return { ...document, traced, pickTool: { mounted: pickTool.mounted, retarget: pickTool.retarget }, cadSource: document.cadSource ?? 'adapter', adapter: Object.fromEntries(adapterFields.map(({ id: key }) => [key, adapter[key]])) }
+  return { ...document, traced, features: document.features === undefined ? featureDefaults : { steps: document.features.steps }, pickTool: { mounted: pickTool.mounted, retarget: pickTool.retarget }, cadSource: document.cadSource ?? 'adapter', adapter: Object.fromEntries(adapterFields.map(({ id: key }) => [key, adapter[key]])) }
 }

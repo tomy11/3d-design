@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { boundingSize, createPartCommands } from '../src/part-commands.js'
+import { featureDefaults } from '../src/feature-spec.js'
 
 const spec = { mode: 'extrude', thickness: 10, views: { front: [] } }
 
 function workbench(overrides = {}) {
   const state = {
-    revision: 7, workspace: 'inspect', cadSource: 'adapter',
+    revision: 7, workspace: 'inspect', cadSource: 'adapter', busy: false, features: featureDefaults,
     trace: { result: { spec, sizes: { front: { width: 100, height: 40 } }, warnings: [], error: null }, built: null, upToDate: false },
     ...overrides,
   }
@@ -17,6 +18,8 @@ function workbench(overrides = {}) {
       buildTrace: async () => { calls.push('build'); return { positions: Float32Array.from([-0.05, -0.02, 0, 0.05, 0.02, 0.01]) } },
       showTrace: (built) => { calls.push('show'); state.trace = { ...state.trace, built, upToDate: true }; state.cadSource = 'trace'; state.workspace = 'cad' },
       step: async (body) => { calls.push('step ' + body); return 'ISO-10303-21;\n#1=MANIFOLD_SOLID_BREP(...);\nEND-ISO-10303-21;' },
+      buildFeatures: async (built) => { calls.push('build features'); if (built.steps.some((step) => step.size?.[0] === 13)) throw new Error('Step 2 (Box) leaves nothing of the part.'); return { positions: Float32Array.from([0, 0, 0, 0.09, 0.06, 0.024]) } },
+      setFeatures: (built) => { calls.push('set features'); state.features = built; state.revision++ },
       sceneGlb: async () => ({ buffer: new ArrayBuffer(8), stem: 'universal-robots-ur10e', seconds: 4 }),
       write: async (kind, data, stem, revision) => { calls.push(['write', kind, stem, revision].join(' ')); return { path: '/exports/' + stem + '.' + kind, bytes: 42 } },
     },
@@ -81,4 +84,39 @@ test('an edit that lands while an export is being made is reported as a conflict
 test('boundingSize measures positions in metres as millimetres', () => {
   assert.deepEqual(boundingSize(Float32Array.from([0, 0, 0, 0.1, 0.02, 0.003])), [100, 20, 3])
   assert.deepEqual(boundingSize(new Float32Array()), [0, 0, 0])
+})
+
+test('get_body for the feature part lists its steps with summaries', () => {
+  const { commands } = workbench()
+  const body = commands.featureBody()
+  assert.equal(body.id, 'feature-part')
+  assert.equal(body.steps.length, 4)
+  assert.deepEqual([body.steps[0].index, body.steps[0].summary, body.steps[0].type], [1, '90 × 60 × 10 mm', 'box'])
+})
+
+test('set_part_steps builds the new steps before replacing them, and returns the size', async () => {
+  const { state, calls, commands } = workbench()
+  const steps = [featureDefaults.steps[0], { id: 's2', type: 'hole', diameter: 8, depth: 4, at: [10, 0], pattern: { kind: 'single' } }]
+  const body = await commands.set_part_steps({ expected_revision: 7, steps })
+  assert.deepEqual(calls, ['build features', 'set features'])
+  assert.equal(state.features.steps.length, 2)
+  assert.equal(body.revision, 8)
+  assert.deepEqual(body.size_mm, [90, 60, 24])
+})
+
+test('set_part_steps refuses invalid or failing steps and leaves the part unchanged', async () => {
+  const { state, calls, commands } = workbench()
+  await assert.rejects(commands.set_part_steps({ expected_revision: 7, steps: [{ id: 's1', type: 'box', op: 'fuse', size: [1, 1, 1], at: [0, 0, 0] }] }), { code: 'INVALID_STEPS', message: /^Step 1/ })
+  await assert.rejects(commands.set_part_steps({ expected_revision: 6, steps: featureDefaults.steps }), { code: 'REVISION_CONFLICT' })
+  const failing = [featureDefaults.steps[0], { id: 's2', type: 'box', op: 'intersect', size: [13, 1, 1], at: [500, 0, 0] }]
+  await assert.rejects(commands.set_part_steps({ expected_revision: 7, steps: failing }), { code: 'BUILD_FAILED', message: /Step 2/ })
+  assert.equal(state.features, featureDefaults)
+  assert.deepEqual(calls, ['build features'])
+})
+
+test('export_step exports the feature part when it is the CAD source', async () => {
+  const { calls, commands } = workbench({ cadSource: 'feature' })
+  const saved = await commands.export_step({ expected_revision: 7 })
+  assert.equal(saved.body, 'feature-part')
+  assert.deepEqual(calls, ['step feature-part', 'write step feature-part 7'])
 })

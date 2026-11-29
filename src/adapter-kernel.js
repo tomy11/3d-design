@@ -1,8 +1,9 @@
-import { draw, drawCircle, makeCylinder, setOC } from 'replicad'
+import { draw, drawCircle, drawRectangle, makeBox, makeCylinder, setOC } from 'replicad'
 import initCascade from 'replicad-opencascadejs'
 import cascadeWasm from 'replicad-opencascadejs/wasm?url'
 import { validateAdapter } from './adapter-spec'
 import { clipToAxis, validateTrace } from './trace-spec'
+import { featureLabels, holeCentres, validateFeatures } from './feature-spec'
 
 let startup
 function init() {
@@ -161,6 +162,64 @@ export async function runTrace(action, spec) {
       }
     }
     if (!solid) throw new Error('The traced outline produced no solid.')
+    return await output(action, solid)
+  } finally {
+    solid?.delete()
+  }
+}
+
+const axes = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }
+
+// The solid a body step makes, before it is combined with the part.
+function featureBody(step) {
+  const [x, y, z] = step.at
+  if (step.type === 'box') {
+    const [sx, sy, sz] = step.size
+    return makeBox([x - sx / 2, y - sy / 2, z], [x + sx / 2, y + sy / 2, z + sz])
+  }
+  if (step.type === 'cylinder') return makeCylinder(step.diameter / 2, step.height, [x, y, z], axes[step.axis])
+  const { profile, distance } = step
+  const sketch = profile.shape === 'rect' ? drawRectangle(profile.width, profile.height).translate(x, y)
+    : profile.shape === 'circle' ? drawCircle(profile.diameter / 2).translate(x, y)
+      : outline(profile.points.map(([px, py]) => [px + x, py + y]))
+  return sketch.sketchOnPlane('XY', distance < 0 ? z + distance : z).extrude(Math.abs(distance))
+}
+
+// Holes cut down from the top of the part so far; a through hole overshoots the bottom by 1 mm.
+function cutHoles(solid, step) {
+  const [[, , bottom], [, , top]] = solid.boundingBox.bounds
+  const start = step.depth === null ? bottom - 1 : top - step.depth
+  const length = top + 1 - start
+  for (const [x, y] of holeCentres(step)) solid = combine(solid, makeCylinder(step.diameter / 2, length, [x, y, start]), 'cut')
+  return solid
+}
+
+// How many separate solids the part is now: 0 means nothing is left, more than 1 means it fell apart.
+function pieces(solid) {
+  const solids = solid.solids
+  for (const piece of solids) piece.delete()
+  return solids.length
+}
+
+// Runs every step in order. A failure names the step, so the panel can point at it.
+export async function runFeature(action, spec) {
+  const problem = validateFeatures(spec)
+  if (problem) throw new Error(problem.message)
+  await init()
+  let solid = null
+  try {
+    for (const [index, step] of spec.steps.entries()) {
+      const name = 'Step ' + (index + 1) + ' (' + featureLabels[step.type] + ')'
+      try {
+        solid = step.type === 'hole' ? cutHoles(solid, step) : step.op === 'new' ? featureBody(step) : combine(solid, featureBody(step), step.op)
+      } catch (cause) {
+        throw new Error(name + ' could not be built. ' + (cause?.message ?? String(cause)))
+      }
+      const count = pieces(solid)
+      if (!count) throw new Error(name + ' leaves nothing of the part. Check its size, position and Boolean.')
+      // A part is one solid, so a body that does not overlap it, or a cut that splits it, is refused.
+      if (count > 1) throw new Error(name + ' leaves the part in ' + count + ' separate pieces. Make it overlap the part, or cut less.')
+    }
     return await output(action, solid)
   } finally {
     solid?.delete()

@@ -117,9 +117,10 @@ fn save_with_dialog(
 // Exports arrive as raw bytes with their kind and name in headers. STEP is text that must start
 // like a STEP file; GLB must start with the glTF binary magic.
 const GLB_LIMIT: usize = 200 * 1024 * 1024;
-const EXPORT_STEMS: [&str; 5] = [
+const EXPORT_STEMS: [&str; 6] = [
     "flange-adapter",
     "traced-part",
+    "feature-part",
     "universal-robots-ur10e",
     "ur10e-pick-and-place",
     "concept-joint-drive",

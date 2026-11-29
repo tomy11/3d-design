@@ -465,6 +465,9 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
         id: 'traced-part', name: 'Traced part', parent_id: null, kind: 'traced_body', visible: hasSolid && displayedCadSource === 'trace',
       })
     }
+    if (cadSource === 'feature' || displayedCadSource === 'feature') {
+      nodes.push({ id: 'feature-part', name: 'Feature part', parent_id: null, kind: 'feature_body', visible: hasSolid && displayedCadSource === 'feature' })
+    }
     if (reference.geometry.attributes.position?.count) {
       nodes.push({
         id: 'reference-mesh', name: 'Reference mesh', parent_id: null, kind: 'reference_mesh', visible: reference.visible,

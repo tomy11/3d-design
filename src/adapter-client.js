@@ -4,10 +4,10 @@ let workerUnavailable = false
 const pending = new Map()
 
 function local(action, payload, kind) {
-  return import('./adapter-kernel').then((kernel) => (kind === 'trace' ? kernel.runTrace : kernel.runAdapter)(action, payload))
+  return import('./adapter-kernel').then((kernel) => (kind === 'trace' ? kernel.runTrace : kind === 'feature' ? kernel.runFeature : kernel.runAdapter)(action, payload))
 }
 
-// kind is 'adapter' (payload: flange dimensions) or 'trace' (payload: traced profile spec).
+// kind is 'adapter' (payload: flange dimensions), 'trace' (a traced profile spec) or 'feature' (a part's steps).
 export function runCad(action, payload, kind = 'adapter') {
   if (workerUnavailable) return local(action, payload, kind)
   if (!worker) {

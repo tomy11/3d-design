@@ -1,14 +1,17 @@
 import { CommandError } from './robot-commands.js'
+import { describeStep, validateFeatures } from './feature-spec.js'
 
-// MCP commands for parts and exports: describe or build the traced part, export STEP and GLB.
+// MCP commands for parts and exports: describe or build the traced part, describe or replace the
+// feature part's steps, export STEP and GLB.
 // The workbench supplies read() and the effects. Every call names the revision it read, so an
 // export is always of the state the client inspected.
 
-const bodies = ['flange-adapter', 'traced-part']
+const bodies = ['flange-adapter', 'traced-part', 'feature-part']
 
-// read() returns { revision, workspace, cadSource, adapter: dimensions,
+// read() returns { revision, workspace, cadSource, busy, features: { steps },
 //   trace: { result: { spec, sizes, warnings, error }, built: spec | null, upToDate } }.
-// effects: { buildTrace(spec) -> mesh, showTrace(spec), step(body) -> STEP text,
+// effects: { buildTrace(spec) -> mesh, showTrace(spec), buildFeatures(spec) -> mesh,
+//   setFeatures(spec) (one Undo step, shown in CAD mode), step(body) -> STEP text,
 //   sceneGlb() -> { buffer, stem, seconds }, write(kind, data, stem, revision) -> { path, bytes } }.
 export function createPartCommands({ read, effects }) {
   function fail(code, message) {
@@ -36,6 +39,34 @@ export function createPartCommands({ read, effects }) {
     }
   }
 
+  // The feature part as get_body reports it: its steps, each with a short description.
+  function featureBody() {
+    const { revision, features } = read()
+    return {
+      id: 'feature-part', revision, units: 'mm',
+      steps: features.steps.map((step, index) => ({ index: index + 1, summary: describeStep(step), ...step })),
+    }
+  }
+
+  // Replaces the feature part's steps. The whole list is checked and built before anything changes,
+  // so a failing step leaves the part as it was. One Undo step.
+  async function set_part_steps({ expected_revision, steps } = {}) {
+    checkRevision(expected_revision)
+    const spec = { steps }
+    const problem = validateFeatures(spec)
+    if (problem) throw fail('INVALID_STEPS', problem.message)
+    if (read().busy) throw fail('WORKBENCH_BUSY', 'The workbench is rebuilding. Retry in a moment.')
+    let mesh
+    try {
+      mesh = await effects.buildFeatures(spec)
+    } catch (cause) {
+      throw fail('BUILD_FAILED', cause?.message ?? String(cause))
+    }
+    checkRevision(expected_revision)
+    effects.setFeatures(spec)
+    return { ...featureBody(), size_mm: boundingSize(mesh.positions) }
+  }
+
   // Builds the traced part's solid from its current outline and shows it in CAD mode.
   async function build_trace_solid({ expected_revision } = {}) {
     checkRevision(expected_revision)
@@ -56,8 +87,8 @@ export function createPartCommands({ read, effects }) {
   async function export_step({ expected_revision, body } = {}) {
     checkRevision(expected_revision)
     const state = read()
-    const id = body ?? (state.cadSource === 'trace' ? 'traced-part' : 'flange-adapter')
-    if (!bodies.includes(id)) throw fail('BODY_NOT_FOUND', 'body must be flange-adapter or traced-part.')
+    const id = body ?? (state.cadSource === 'trace' ? 'traced-part' : state.cadSource === 'feature' ? 'feature-part' : 'flange-adapter')
+    if (!bodies.includes(id)) throw fail('BODY_NOT_FOUND', 'body must be flange-adapter, traced-part or feature-part.')
     if (id === 'traced-part') {
       if (!state.trace.built) throw fail('SOLID_NOT_BUILT', 'Build the traced part first with build_trace_solid.')
       if (!state.trace.upToDate) throw fail('SOLID_OUT_OF_DATE', 'The trace changed after the solid was built. Call build_trace_solid again.')
@@ -84,7 +115,7 @@ export function createPartCommands({ read, effects }) {
     return { workspace: state.workspace, revision: state.revision, path: saved.path, bytes: saved.bytes, animation_seconds: scene.seconds }
   }
 
-  return { tracedBody, build_trace_solid, export_step, export_glb }
+  return { tracedBody, featureBody, set_part_steps, build_trace_solid, export_step, export_glb }
 }
 
 // The extent of a mesh's positions (metres) in millimetres, X, Y, Z.

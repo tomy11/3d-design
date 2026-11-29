@@ -1,0 +1,139 @@
+// A part built from an ordered list of steps, in millimetres, Z up. Every rebuild runs all steps
+// from the start, so editing an early step recomputes everything after it.
+//
+// Body steps make a solid and combine it with the part so far (op: new for the first body,
+// then fuse, cut or intersect — the Boolean of each step):
+//   box       { size: [x, y, z], at: [x, y, z] }            centred on at in X and Y, bottom at at[2]
+//   cylinder  { diameter, height, at: [x, y, z], axis }      axis 'z' (default), 'x' or 'y'; base at at
+//   extrude   { profile, distance, at: [x, y, z] }           a sketch on the XY plane at at[2], pushed
+//             along +Z (or -Z for a negative distance). profile is
+//             { shape: 'rect', width, height } | { shape: 'circle', diameter } | { shape: 'polygon', points }
+// A hole step cuts down from the top of the part so far:
+//   hole      { diameter, depth, at: [x, y], pattern }       depth null cuts through; pattern is
+//             { kind: 'single' } | { kind: 'circle', count, diameter } | { kind: 'grid', count: [nx, ny], spacing: [dx, dy] }
+// Every step has a stable id (s1, s2, ...) and a type.
+
+export const featureTypes = ['box', 'cylinder', 'extrude', 'hole']
+export const featureOps = ['new', 'fuse', 'cut', 'intersect']
+export const featureLimits = { steps: 40, size: [0.1, 2000], position: 2000, points: 200, holes: 200 }
+export const featureLabels = { box: 'Box', cylinder: 'Cylinder', extrude: 'Extrude', hole: 'Hole' }
+
+export const featureDefaults = {
+  steps: [
+    { id: 's1', type: 'box', op: 'new', size: [90, 60, 10], at: [0, 0, 0] },
+    { id: 's2', type: 'cylinder', op: 'fuse', diameter: 32, height: 14, at: [0, 0, 10], axis: 'z' },
+    { id: 's3', type: 'hole', diameter: 14, depth: null, at: [0, 0], pattern: { kind: 'single' } },
+    { id: 's4', type: 'hole', diameter: 6.6, depth: null, at: [0, 0], pattern: { kind: 'grid', count: [2, 2], spacing: [70, 40] } },
+  ],
+}
+
+// A new step of a type, placed so it does something visible on the default part.
+export function newFeatureStep(type, id) {
+  if (type === 'box') return { id, type, op: 'fuse', size: [20, 20, 10], at: [0, 0, 10] }
+  if (type === 'cylinder') return { id, type, op: 'fuse', diameter: 20, height: 10, at: [0, 0, 10], axis: 'z' }
+  if (type === 'extrude') return { id, type, op: 'fuse', profile: { shape: 'rect', width: 60, height: 8 }, distance: 6, at: [0, 0, 10] }
+  return { id, type: 'hole', diameter: 6, depth: null, at: [0, 0], pattern: { kind: 'single' } }
+}
+
+export function nextFeatureId(steps) {
+  const used = steps.map(({ id }) => Number(/^s(\d+)$/.exec(id)?.[1] ?? 0))
+  return 's' + (Math.max(0, ...used) + 1)
+}
+
+const finite = (value) => typeof value === 'number' && Number.isFinite(value)
+const size = (value) => finite(value) && value >= featureLimits.size[0] && value <= featureLimits.size[1]
+const place = (value) => finite(value) && Math.abs(value) <= featureLimits.position
+const vector = (value, length, valid) => Array.isArray(value) && value.length === length && value.every(valid)
+const count = (value, max) => Number.isInteger(value) && value >= 1 && value <= max
+
+// Where a hole step's holes go, in XY.
+export function holeCentres({ at, pattern }) {
+  const [x, y] = at
+  if (pattern.kind === 'circle') {
+    return Array.from({ length: pattern.count }, (_, index) => {
+      const angle = 2 * Math.PI * index / pattern.count
+      return [x + pattern.diameter / 2 * Math.cos(angle), y + pattern.diameter / 2 * Math.sin(angle)]
+    })
+  }
+  if (pattern.kind === 'grid') {
+    const [nx, ny] = pattern.count
+    const [dx, dy] = pattern.spacing
+    const centres = []
+    for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) centres.push([x + (i - (nx - 1) / 2) * dx, y + (j - (ny - 1) / 2) * dy])
+    return centres
+  }
+  return [[x, y]]
+}
+
+// Why one step is not valid, or null. index is its place in the list.
+function stepProblem(step, index) {
+  if (!step || typeof step !== 'object' || !/^s\d{1,6}$/.test(step.id ?? '')) return 'needs an id such as s1.'
+  if (!featureTypes.includes(step.type)) return 'type must be box, cylinder, extrude or hole.'
+  if (step.type === 'hole') {
+    if (index === 0) return 'a hole needs a body before it.'
+    if (!size(step.diameter)) return 'diameter must be between 0.1 and 2000 mm.'
+    if (step.depth !== null && !size(step.depth)) return 'depth must be a size in mm, or null to cut through.'
+    if (!vector(step.at, 2, place)) return 'at must be [x, y] in mm.'
+    const pattern = step.pattern
+    if (pattern?.kind === 'circle') {
+      if (!count(pattern.count, featureLimits.holes) || !size(pattern.diameter)) return 'a circle pattern needs a hole count and a pattern diameter.'
+    } else if (pattern?.kind === 'grid') {
+      if (!vector(pattern.count, 2, (n) => count(n, 50)) || !vector(pattern.spacing, 2, (d) => finite(d) && d >= 0 && d <= featureLimits.size[1])) return 'a grid pattern needs [columns, rows] and [x, y] spacing.'
+      if (pattern.count[0] * pattern.count[1] > featureLimits.holes) return 'a pattern can have at most ' + featureLimits.holes + ' holes.'
+    } else if (pattern?.kind !== 'single') return 'pattern kind must be single, circle or grid.'
+    return null
+  }
+  const op = step.op
+  if (index === 0 ? op !== 'new' : !['fuse', 'cut', 'intersect'].includes(op)) {
+    return index === 0 ? 'the first body must use op new.' : 'op must be fuse, cut or intersect.'
+  }
+  if (!vector(step.at, 3, place)) return 'at must be [x, y, z] in mm.'
+  if (step.type === 'box') return vector(step.size, 3, size) ? null : 'size must be [x, y, z], each between 0.1 and 2000 mm.'
+  if (step.type === 'cylinder') {
+    if (!size(step.diameter) || !size(step.height)) return 'diameter and height must be between 0.1 and 2000 mm.'
+    return ['x', 'y', 'z'].includes(step.axis) ? null : 'axis must be x, y or z.'
+  }
+  const { profile, distance } = step
+  if (!finite(distance) || Math.abs(distance) < featureLimits.size[0] || Math.abs(distance) > featureLimits.size[1]) return 'distance must be between 0.1 and 2000 mm, negative to go down.'
+  if (profile?.shape === 'rect') return size(profile.width) && size(profile.height) ? null : 'a rectangle needs width and height.'
+  if (profile?.shape === 'circle') return size(profile.diameter) ? null : 'a circle needs a diameter.'
+  if (profile?.shape === 'polygon') {
+    const points = profile.points
+    if (!Array.isArray(points) || points.length < 3 || points.length > featureLimits.points || !points.every((point) => vector(point, 2, place))) {
+      return 'a polygon needs 3 to ' + featureLimits.points + ' [x, y] points.'
+    }
+    let area = 0
+    points.forEach(([x1, y1], at) => { const [x2, y2] = points[(at + 1) % points.length]; area += x1 * y2 - x2 * y1 })
+    return Math.abs(area) / 2 >= 0.01 ? null : 'the polygon has no area.'
+  }
+  return 'profile shape must be rect, circle or polygon.'
+}
+
+// Returns { step, message } for the first problem, or null.
+export function validateFeatures(spec) {
+  const steps = spec?.steps
+  if (!Array.isArray(steps) || !steps.length) return { step: null, message: 'Add a body step to start the part.' }
+  if (steps.length > featureLimits.steps) return { step: null, message: 'A part can have at most ' + featureLimits.steps + ' steps.' }
+  const seen = new Set()
+  for (const [index, step] of steps.entries()) {
+    const problem = stepProblem(step, index)
+    if (problem) return { step: index, message: 'Step ' + (index + 1) + ': ' + problem }
+    if (seen.has(step.id)) return { step: index, message: 'Step ' + (index + 1) + ': the id ' + step.id + ' is used twice.' }
+    seen.add(step.id)
+  }
+  return null
+}
+
+// A short description of a step for lists and MCP readouts.
+export function describeStep(step) {
+  const mm = (value) => Number(value.toFixed(3)) + ''
+  if (step.type === 'box') return step.size.map(mm).join(' × ') + ' mm'
+  if (step.type === 'cylinder') return 'Ø' + mm(step.diameter) + ' × ' + mm(step.height) + ' mm' + (step.axis === 'z' ? '' : ', ' + step.axis.toUpperCase() + ' axis')
+  if (step.type === 'extrude') {
+    const { profile } = step
+    const shape = profile.shape === 'rect' ? mm(profile.width) + ' × ' + mm(profile.height) : profile.shape === 'circle' ? 'Ø' + mm(profile.diameter) : profile.points.length + '-point outline'
+    return shape + ', ' + mm(step.distance) + ' mm'
+  }
+  const holes = holeCentres(step).length
+  return (holes > 1 ? holes + ' × ' : '') + 'Ø' + mm(step.diameter) + ' ' + (step.depth === null ? 'through' : mm(step.depth) + ' deep')
+}
