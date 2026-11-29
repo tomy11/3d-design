@@ -490,7 +490,7 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Read a part in the open Assembly Lab workbench. flange-adapter returns its committed dimensions and adapter revision; traced-part returns the traced view sizes, solid type, any problem, whether its solid is built, and the project revision; feature-part returns its ordered steps, its volume, area and mass once built, and the project revision.",
+        description = "Read a part in the open Assembly Lab workbench. flange-adapter returns its committed dimensions and adapter revision; traced-part returns the traced view sizes, solid type, any problem, whether its solid is built, and the project revision; feature-part returns its ordered steps, its size, volume, area and mass (building it first if needed, or a problem if it fails), and the project revision.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_body(&self, Parameters(args): Parameters<BodyArgs>) -> CallToolResult {

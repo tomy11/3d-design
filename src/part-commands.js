@@ -50,6 +50,23 @@ export function createPartCommands({ read, effects }) {
     }
   }
 
+  // get_body for the feature part: builds it first when it has not been built yet, so the
+  // properties are there even before CAD mode has been opened. A part that fails to build
+  // reports why in problem, with no properties.
+  async function readFeaturePart() {
+    const body = featureBody()
+    if (body.properties) return { ...body, problem: null }
+    const { features, revision } = read()
+    try {
+      const mesh = await effects.buildFeatures(features)
+      if (read().revision !== revision) return { ...featureBody(), problem: null }
+      const stats = { volume: mesh.volume, area: mesh.area, size: boundingSize(mesh.positions) }
+      return { ...body, properties: partProperties(stats, features.material), problem: null }
+    } catch (cause) {
+      return { ...body, problem: cause?.message ?? String(cause) }
+    }
+  }
+
   // Replaces the feature part's steps. The whole list is checked and built before anything changes,
   // so a failing step leaves the part as it was. One Undo step.
   async function set_part_steps({ expected_revision, steps, material } = {}) {
@@ -118,7 +135,7 @@ export function createPartCommands({ read, effects }) {
     return { workspace: state.workspace, revision: state.revision, path: saved.path, bytes: saved.bytes, animation_seconds: scene.seconds }
   }
 
-  return { tracedBody, featureBody, set_part_steps, build_trace_solid, export_step, export_glb }
+  return { tracedBody, featureBody, readFeaturePart, set_part_steps, build_trace_solid, export_step, export_glb }
 }
 
 // The extent of a mesh's positions (metres) in millimetres, X, Y, Z.

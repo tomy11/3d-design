@@ -241,7 +241,7 @@ export default function App() {
   const rotateMcpProjectId = useDesktopMcp(ready, {
     get_scene: () => ({ revision: editRevision.current, ...viewport.current.sceneReadout(cadSource) }),
     get_robot_pose: () => ({ revision: editRevision.current, ...viewport.current.robotPoseReadout() }),
-    get_body: (args) => args?.id === 'traced-part' ? partCommands.tracedBody() : args?.id === 'feature-part' ? partCommands.featureBody() : adapterCommands.get_body(args),
+    get_body: (args) => args?.id === 'traced-part' ? partCommands.tracedBody() : args?.id === 'feature-part' ? partCommands.readFeaturePart() : adapterCommands.get_body(args),
     set_part_steps: (args) => partCommands.set_part_steps(args),
     build_trace_solid: (args) => partCommands.build_trace_solid(args),
     export_step: (args) => partCommands.export_step(args),
