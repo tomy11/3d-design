@@ -77,9 +77,13 @@ export function decodeProject(source, { modes, parts, joints }) {
   clause(document?.format === 'assembly-lab' && document.version === 1, 'Unsupported Assembly Lab project format.')
   const { workspace, frame, pose, taught, adapter, selected, hidden, isolated, expanded, transforms, camera,
     grid, wireframe, snap, section, showAxes, explosion, service } = document
-  clause(modes.includes(workspace) && integer(frame, 0, workspace === 'pick' ? 240 : 120) && validAngles(pose), 'Invalid workspace or pose.')
-  clause(Array.isArray(taught) && taught.length <= 121 && taught.every((key, index) =>
-    integer(key?.frame, 0, 120) && validAngles(key.angles) && [undefined, 'joint', 'linear'].includes(key.motion) &&
+  // Projects from before the program length could change are 120 frames (4 s) long.
+  const teachLength = document.teachLength ?? 120
+  clause(integer(teachLength, 30, 1800), 'Invalid taught program length.')
+  clause(modes.includes(workspace) && integer(frame, 0, workspace === 'pick' ? 240 : workspace === 'teach' ? teachLength : 120) && validAngles(pose), 'Invalid workspace or pose.')
+  clause(Array.isArray(taught) && taught.length <= teachLength + 1 && taught.every((key, index) =>
+    integer(key?.frame, 0, teachLength) && validAngles(key.angles) && [undefined, 'joint', 'linear'].includes(key.motion) &&
+    (key.speed === undefined || between(key.speed, 0.001, 5000)) &&
     (!index || key.frame > taught[index - 1].frame)), 'Invalid taught timeline.')
   clause(!validateAdapter(adapter), 'The project has invalid adapter dimensions.')
   clause(id(selected, parts) && id(isolated, parts) && ids(hidden, parts) && ids(expanded, parts), 'Invalid scene hierarchy.')
@@ -100,5 +104,5 @@ export function decodeProject(source, { modes, parts, joints }) {
   const pickTool = document.pickTool ?? { mounted: false, retarget: false }
   clause([pickTool.mounted, pickTool.retarget].every((value) => typeof value === 'boolean'), 'Invalid tool mounting.')
   const traced = document.trace === undefined ? null : decodeTrace(document.trace)
-  return { ...document, traced, features: document.features === undefined ? featureDefaults : { steps: document.features.steps, ...(document.features.material ? { material: document.features.material } : {}) }, pickTool: { mounted: pickTool.mounted, retarget: pickTool.retarget }, cadSource: document.cadSource ?? 'adapter', adapter: Object.fromEntries(adapterFields.map(({ id: key }) => [key, adapter[key]])) }
+  return { ...document, teachLength, traced, features: document.features === undefined ? featureDefaults : { steps: document.features.steps, ...(document.features.material ? { material: document.features.material } : {}) }, pickTool: { mounted: pickTool.mounted, retarget: pickTool.retarget }, cadSource: document.cadSource ?? 'adapter', adapter: Object.fromEntries(adapterFields.map(({ id: key }) => [key, adapter[key]])) }
 }

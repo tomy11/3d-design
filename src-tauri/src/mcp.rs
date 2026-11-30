@@ -302,7 +302,7 @@ struct SavePoseArgs {
     project_id: String,
     #[schemars(description = "Current project revision returned by get_robot_pose.")]
     expected_revision: u64,
-    #[schemars(description = "Timeline frame from 0 to 120 at 30 FPS. Defaults to the playhead.")]
+    #[schemars(description = "Timeline frame at 30 FPS, from 0 to the program length that get_robot_pose reports. Defaults to the playhead.")]
     #[serde(skip_serializing_if = "Option::is_none")]
     frame: Option<u32>,
     #[schemars(schema_with = "motion_schema")]
@@ -330,7 +330,14 @@ struct MotionTypeArgs {
     #[schemars(description = "Frame of an existing taught pose, not the first.")]
     frame: u32,
     #[schemars(schema_with = "motion_required_schema")]
-    motion: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    motion: Option<String>,
+    #[schemars(description = "Average speed of the move into this pose: mm/s of the TCP for a linear move (1 to 5000), degrees per second of the joint that turns furthest for a joint move (1 to 720). The move then takes the time it needs and later poses move with it.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speed: Option<f64>,
+    #[schemars(description = "true clears the speed, so the move keeps its current time.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clear_speed: Option<bool>,
     #[schemars(description = REQUEST_ID)]
     #[serde(skip_serializing_if = "Option::is_none")]
     request_id: Option<String>,
@@ -339,8 +346,22 @@ struct MotionTypeArgs {
 fn motion_required_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "enum": ["joint", "linear"],
-        "description": "joint turns every joint evenly; linear moves the TCP in a straight line from the pose before."
+        "description": "joint turns every joint evenly; linear moves the TCP in a straight line from the pose before. Omit to keep the motion and only set the speed."
     })
+}
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ProgramLengthArgs {
+    #[schemars(description = "Project session ID returned by get_robot_pose.")]
+    project_id: String,
+    #[schemars(description = "Current project revision returned by get_robot_pose.")]
+    expected_revision: u64,
+    #[schemars(description = "Program length in seconds, 1 to 60. It cannot be shorter than the time of the last taught pose.")]
+    seconds: f64,
+    #[schemars(description = REQUEST_ID)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
@@ -398,7 +419,7 @@ fn change_list_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
                 "steps": { "type": "array", "items": { "type": "object" }, "description": "For part_steps: the whole ordered step list, as get_body with id feature-part returns it." },
                 "dimensions": { "type": "object", "description": "For adapter_dimensions: only the dimensions to change, in mm (diameter, thickness, bore, pitch, hole, count)." },
                 "angles": { "type": "object", "description": "For joint_angles: only the joints to change, such as {\"J2\": -80}, in degrees." },
-                "frame": { "type": "integer", "minimum": 0, "maximum": 120, "description": "For save_pose: the timeline frame. Defaults to the playhead." },
+                "frame": { "type": "integer", "minimum": 0, "description": "For save_pose: the timeline frame, up to the program length. Defaults to the playhead." },
                 "motion": { "enum": ["joint", "linear"], "description": "For save_pose: how the arm reaches this pose, a joint move or a straight TCP line." }
             }
         }
@@ -517,7 +538,7 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Read the current simulated UR10e pose, including J1–J6 in degrees and the tool center point in robot-base coordinates. Pick & Place reports the gripper TCP.",
+        description = "Read the current simulated UR10e pose, including J1–J6 in degrees and the tool center point in robot-base coordinates, and the taught program: its length, cycle time and poses with their motion and speed. Pick & Place reports the gripper TCP.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_robot_pose(&self) -> CallToolResult {
@@ -565,11 +586,19 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Set how the arm reaches an existing taught pose: a joint move, or a linear move that keeps the TCP on a straight line from the pose before. A linear move is solved at once; if the line is out of reach or would flip the arm, the reply's line says where and the motion plays as a joint move. One Undo step.",
+        description = "Set how the arm reaches an existing taught pose: a joint move, or a linear move that keeps the TCP on a straight line from the pose before, and optionally its average speed. A linear move is solved at once; if the line is out of reach or would flip the arm, the reply's line says where and the motion plays as a joint move. A speed retimes the move and moves the later poses; the reply gives the move's time and speed and the pose's new frame. The program lengthens to fit, up to 60 s. One Undo step.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     async fn set_keyframe_motion(&self, Parameters(args): Parameters<MotionTypeArgs>) -> CallToolResult {
         call_tool("set_keyframe_motion", json!(args)).await
+    }
+
+    #[tool(
+        description = "Set how long the taught program runs in Teach mode, in seconds (1 to 60). Poses keep their frames; it cannot cut off the last pose. get_robot_pose reports the length, cycle time and poses. One Undo step.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    async fn set_program_length(&self, Parameters(args): Parameters<ProgramLengthArgs>) -> CallToolResult {
+        call_tool("set_program_length", json!(args)).await
     }
 
     #[tool(
@@ -643,7 +672,7 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Play taught motion in Teach mode's timeline so the user can watch it: a preview's motion with preview_id, otherwise the project's. Changes nothing in the project. Returns each keyframe's time, motion, joints and TCP position, whether each linear move could be followed, and collisions: where the arm runs into its own base, shoulder or upper arm or the floor, by frame and seconds. Needs at least two poses.",
+        description = "Play taught motion in Teach mode's timeline so the user can watch it: a preview's motion with preview_id, otherwise the project's. Changes nothing in the project. Returns the program length, the cycle time, each keyframe's time, motion, move time and average speed, joints and TCP position, whether each linear move could be followed, and collisions: where the arm runs into its own base, shoulder or upper arm or the floor, by frame and seconds. Needs at least two poses.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     async fn preview_motion(&self, Parameters(args): Parameters<MotionArgs>) -> CallToolResult {

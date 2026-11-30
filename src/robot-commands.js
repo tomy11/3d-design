@@ -12,10 +12,12 @@ export class CommandError extends Error {
 }
 
 const finite = (value) => typeof value === 'number' && Number.isFinite(value)
+const round = (value) => Math.round(value * 1000) / 1000
 
 // joints: [{ joint: 'J1', limit }]. teachEnd: the last frame of the taught timeline.
-// read() returns { revision, workspace, frame, pose, poseCount, taught, canUndo, canRedo, busy }.
-// effects: { setPose(angles), savePose(frame, motion), setMotion(frame, motion) -> linear segment or null,
+// read() returns { revision, workspace, frame, pose, poseCount, taught, teachLength, canUndo, canRedo, busy }.
+// effects: { setPose(angles), savePose(frame, motion) -> landed frame | null, setMotion(frame, motion) -> linear segment or null,
+//   setSpeed(frame, speed | null) -> error | null, setLength(frames) -> error | null, timings() -> moveTimings,
 //   undo(), redo(), tcpAt(angles) }; undo and redo
 // return the label of the change they reverted, or null when there was nothing to revert.
 export function createRobotCommands({ joints, teachEnd, read, effects }) {
@@ -75,28 +77,53 @@ export function createRobotCommands({ joints, teachEnd, read, effects }) {
     if (motion !== undefined && !['joint', 'linear'].includes(motion)) throw fail('INVALID_MOTION', 'motion must be joint or linear.')
     if (state.busy) throw fail('WORKBENCH_BUSY', 'The workbench is rebuilding. Retry in a moment.')
     const angles = [...state.pose]
-    effects.savePose(at, motion)
+    const landed = effects.savePose(at, motion) ?? at
     const after = read()
-    const saved = after.taught.find((key) => key.frame === at)
-    return { revision: after.revision, frame: at, motion: saved?.motion ?? 'joint', pose_count: after.poseCount, joints: names.map((joint, index) => ({ id: joint, angle_deg: angles[index] })) }
+    const saved = after.taught.find((key) => key.frame === landed)
+    return { revision: after.revision, frame: landed, motion: saved?.motion ?? 'joint', pose_count: after.poseCount, joints: names.map((joint, index) => ({ id: joint, angle_deg: angles[index] })) }
   }
 
   // Sets how the arm reaches an existing keyframe. A linear move is solved at once; if the straight
   // line cannot be followed the reply says where, and the motion plays it as a joint move.
-  function set_keyframe_motion({ expected_revision, frame, motion } = {}) {
+  // speed, when given, is the move's average speed (mm/s for linear, °/s for joint) or null to clear it;
+  // the move then takes the time it needs and the poses after it move along.
+  function set_keyframe_motion({ expected_revision, frame, motion, speed: given, clear_speed: clear } = {}) {
     checkRevision(expected_revision)
     const state = read()
-    if (!['joint', 'linear'].includes(motion)) throw fail('INVALID_MOTION', 'motion must be joint or linear.')
+    const speed = clear ? null : given
+    if (motion === undefined && speed === undefined) throw fail('INVALID_MOTION', 'Give a motion, a speed, or both.')
+    if (motion !== undefined && !['joint', 'linear'].includes(motion)) throw fail('INVALID_MOTION', 'motion must be joint or linear.')
+    if (speed !== undefined && speed !== null && !finite(speed)) throw fail('INVALID_SPEED', 'speed must be a number, or null to clear it.')
     const index = state.taught.findIndex((key) => key.frame === frame)
     if (index < 0) throw fail('KEYFRAME_NOT_FOUND', 'There is no taught pose at that frame. Read get_robot_pose for the taught frames.')
     if (index === 0) throw fail('INVALID_FRAME', 'The first pose has nothing before it to move from.')
     if (state.busy) throw fail('WORKBENCH_BUSY', 'The workbench is rebuilding. Retry in a moment.')
-    const segment = effects.setMotion(frame, motion)
+    const segment = motion === undefined ? null : effects.setMotion(frame, motion)
+    if (speed !== undefined) {
+      const problem = effects.setSpeed(read().taught[index].frame, speed)
+      if (problem) throw fail('INVALID_SPEED', problem)
+    }
     const after = read()
+    const key = after.taught[index]
+    const move = effects.timings()[index - 1]
     return {
-      revision: after.revision, frame, motion,
+      revision: after.revision, frame: key.frame, motion: key.motion ?? 'joint',
+      move: { from: move.from, to: move.to, seconds: round(move.seconds), average_speed: round(move.speed), unit: move.unit, speed_set: move.set },
+      program_length_s: round(after.teachLength / 30),
       ...(segment && { line: { from: segment.from, to: segment.to, status: segment.status, length_mm: segment.length_mm, ...(segment.frame !== undefined && { frame: segment.frame }), ...(segment.short_mm !== undefined && { short_mm: segment.short_mm }) } }),
     }
+  }
+
+  // Sets how long the taught program runs, in seconds. It cannot cut off a saved pose.
+  function set_program_length({ expected_revision, seconds } = {}) {
+    checkRevision(expected_revision)
+    if (!finite(seconds)) throw fail('INVALID_LENGTH', 'seconds must be a number.')
+    if (read().busy) throw fail('WORKBENCH_BUSY', 'The workbench is rebuilding. Retry in a moment.')
+    const problem = effects.setLength(Math.round(seconds * 30))
+    if (problem) throw fail('INVALID_LENGTH', problem)
+    const after = read()
+    const last = after.taught.at(-1)?.frame ?? 0
+    return { revision: after.revision, program_length_s: round(after.teachLength / 30), last_pose_s: round(last / 30) }
   }
 
   function step(direction, { expected_revision } = {}) {
@@ -115,6 +142,7 @@ export function createRobotCommands({ joints, teachEnd, read, effects }) {
     set_joint_angles,
     save_pose,
     set_keyframe_motion,
+    set_program_length,
     undo: (args) => step('undo', args),
     redo: (args) => step('redo', args),
   }

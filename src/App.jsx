@@ -4,7 +4,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { hierarchy, joints, keyframes, licenseUrl, meshCount, sourceUrl } from './robot'
-import { fps, persistTaughtProgram, pickProgram, readTaughtProgram, sampleProgram, teachEnd } from './program'
+import { fps, persistTaughtProgram, persistTeachLength, pickProgram, readTaughtProgram, readTeachLength, sampleProgram } from './program'
 import { PickPanel, ServiceFooter, ServicePanels, TeachPanels, ToolFrame } from './ModePanels'
 import { gripperLicense, gripperSource } from './pick-cell'
 import { CadPanel, ViewPanel } from './CadPanel'
@@ -21,7 +21,7 @@ import { createChangeCommands } from './change-commands'
 import { runCad } from './adapter-client'
 import { decodeProject, desktop, openNativeProject, readBrowserProject, saveGlb, saveProject, saveStep, writeExport } from './project-file'
 import { createViewport } from './viewport'
-import { saveKeyframe, setKeyframeMotion } from './motion'
+import { moveTimings, retimeKeys, saveKeyframe, setKeyframeMotion, setKeyframeSpeed, speedLimits, speedUnits, teachLimits } from './motion'
 
 // The trace workbench (image tracing, straightening, mesh tools) loads the first time it is opened.
 const TracePanel = lazy(() => import('./TracePanel').then((module) => ({ default: module.TracePanel })))
@@ -95,6 +95,10 @@ export default function App() {
   const [taught, setTaught] = useState(readTaughtProgram)
   const taughtRef = useRef(taught)
   taughtRef.current = taught
+  // The taught program's length in frames; Teach mode's timeline runs from 0 to it.
+  const [teachLength, setTeachLengthState] = useState(() => readTeachLength(taught))
+  const teachLengthRef = useRef(teachLength)
+  teachLengthRef.current = teachLength
   // Solved linear moves for each taught keyframe list (see motion.js), kept per list.
   const linearMoves = useRef(new WeakMap())
   // Collisions of each taught keyframe list over the whole timeline, kept per list.
@@ -144,10 +148,10 @@ export default function App() {
   if (workspace === 'cad' && cadSource === 'trace' && !traceOpened) setTraceOpened(true)
   // MCP tools. Reads report the project revision; edits check it and record one Undo step each.
   const robotCommands = createRobotCommands({
-    joints, teachEnd,
+    joints, teachEnd: teachLengthRef.current,
     read: () => ({
       revision: editRevision.current, workspace: workspaceRef.current, frame: frameRef.current, pose: poseRef.current,
-      poseCount: taughtRef.current.length, taught: taughtRef.current, canUndo: history.current.undo.length > 0, canRedo: history.current.redo.length > 0,
+      poseCount: taughtRef.current.length, taught: taughtRef.current, teachLength: teachLengthRef.current, canUndo: history.current.undo.length > 0, canRedo: history.current.redo.length > 0,
       busy: adapterCommands.getSnapshot().building,
     }),
     effects: {
@@ -157,6 +161,9 @@ export default function App() {
       },
       savePose: (at, motion) => savePoseAt(at, 'MCP', motion),
       setMotion: (at, motion) => setMotion(at, motion, 'MCP'),
+      setSpeed: (at, speed) => setSpeed(at, speed),
+      setLength: (frames) => setTeachLength(frames),
+      timings: () => moveTimings(taughtRef.current, measureMove, fps),
       undo: () => moveHistory('undo'),
       redo: () => moveHistory('redo'),
       tcpAt: (angles) => viewport.current.tcpAt(angles),
@@ -216,13 +223,16 @@ export default function App() {
       const view = previewRef.current?.saved ?? { workspace: workspaceRef.current, frame: frameRef.current, overrides: overridesRef.current }
       return {
         revision: editRevision.current, ...view, pose: projectPoseAt(view), taught: taughtRef.current,
-        adapter: adapterCommands.get_body().dimensions, features: featuresRef.current, busy: adapterCommands.getSnapshot().building,
+        adapter: adapterCommands.get_body().dimensions, features: featuresRef.current, teachEnd: teachLengthRef.current,
+        busy: adapterCommands.getSnapshot().building,
       }
     },
     effects: {
       buildAdapter: (dimensions) => runCad('mesh', dimensions),
       buildFeatures: (spec) => runCad('mesh', spec, 'feature'),
       linearMoves: (keys) => linearMotion(keys)?.segments ?? [],
+      retime: (keys) => keys.length > 1 ? retimeKeys(keys, measureMove, fps) : keys,
+      timings: (keys) => moveTimings(keys, measureMove, fps),
       collisions: (keys) => teachCollisions(keys) ?? [],
       tcpAt: (angles) => viewport.current.tcpAt(angles),
       show: showPreview,
@@ -243,13 +253,22 @@ export default function App() {
     },
   }
   const [changeCommands] = useState(() => createChangeCommands({
-    joints, teachEnd, fps,
+    joints, teachEnd: teachLimits.max, fps,
     read: () => changeHost.current.read(),
     effects: new Proxy({}, { get: (_, name) => (...args) => changeHost.current.effects[name](...args) }),
   }))
   const rotateMcpProjectId = useDesktopMcp(ready, {
     get_scene: () => ({ revision: editRevision.current, ...viewport.current.sceneReadout(cadSource) }),
-    get_robot_pose: () => ({ revision: editRevision.current, ...viewport.current.robotPoseReadout({ angles: poseRef.current, frame: frameRef.current, workspace: workspaceRef.current }) }),
+    get_robot_pose: () => ({
+      revision: editRevision.current,
+      ...viewport.current.robotPoseReadout({ angles: poseRef.current, frame: frameRef.current, workspace: workspaceRef.current }),
+      // The taught program in Teach mode: its length, cycle time and poses.
+      program: {
+        length_s: teachLengthRef.current / fps,
+        cycle_s: taughtRef.current.length > 1 ? (taughtRef.current.at(-1).frame - taughtRef.current[0].frame) / fps : 0,
+        poses: taughtRef.current.map((key, index) => ({ frame: key.frame, ...(index > 0 && { motion: key.motion ?? 'joint', ...(key.speed && { speed: key.speed }) }) })),
+      },
+    }),
     get_body: (args) => args?.id === 'traced-part' ? partCommands.tracedBody() : args?.id === 'feature-part' ? partCommands.readFeaturePart() : adapterCommands.get_body(args),
     set_part_steps: (args) => partCommands.set_part_steps(args),
     build_trace_solid: (args) => partCommands.build_trace_solid(args),
@@ -264,6 +283,7 @@ export default function App() {
     set_joint_angles: (args) => robotCommands.set_joint_angles(args),
     save_pose: (args) => robotCommands.save_pose(args),
     set_keyframe_motion: (args) => robotCommands.set_keyframe_motion(args),
+    set_program_length: (args) => robotCommands.set_program_length(args),
     undo: (args) => robotCommands.undo(args),
     redo: (args) => robotCommands.redo(args),
     preview_changes: (args) => changeCommands.preview_changes(args),
@@ -279,7 +299,7 @@ export default function App() {
   const cameraMoved = useRef(false)
   const shownTaught = preview?.plan.taught?.after ?? taught
   const program = workspace === 'teach' ? taught : workspace === 'pick' ? pickKeys : keyframes
-  const lastFrame = workspace === 'teach' ? teachEnd : program.at(-1).frame
+  const lastFrame = workspace === 'teach' ? teachLength : program.at(-1).frame
   const canPlay = ready && workspace !== 'service' && workspace !== 'cad' && (workspace !== 'teach' || shownTaught.length > 1)
   // Kept in step during render, not in an effect: an effect can run after a newer edit has already
   // moved the playhead, and would put back the old frame.
@@ -332,12 +352,13 @@ export default function App() {
   // once per keyframe list. Null without poses or before the viewport is ready.
   function teachCollisions(keys) {
     if (!keys.length || !viewport.current) return null
-    let hits = teachHits.current.get(keys)
-    if (!hits) {
-      hits = viewport.current.checkTeachClearance((at) => sampleKeys(keys, at), teachEnd)
-      teachHits.current.set(keys, hits)
+    const length = teachLengthRef.current
+    let checked = teachHits.current.get(keys)
+    if (checked?.length !== length) {
+      checked = { length, hits: viewport.current.checkTeachClearance((at) => sampleKeys(keys, at), length) }
+      teachHits.current.set(keys, checked)
     }
-    return hits
+    return checked.hits
   }
 
   // A program's pose at a frame: on the straight line inside linear moves, interpolated otherwise.
@@ -416,6 +437,14 @@ export default function App() {
       taughtRef.current = plan.taught.after
       setTaught(plan.taught.after)
       persistTaughtProgram(plan.taught.after)
+      // Poses saved past the end, or moved there by speeds, lengthen the program to whole seconds.
+      const length = Math.max(teachLengthRef.current, Math.ceil((plan.taught.after.at(-1)?.frame ?? 0) / fps) * fps)
+      if (length !== teachLengthRef.current) {
+        changes.push({ type: 'teachLength', before: teachLengthRef.current, after: length })
+        teachLengthRef.current = length
+        setTeachLengthState(length)
+        persistTeachLength(length)
+      }
     }
     if (plan.view) {
       const { cadSource: _source, ...before } = saved
@@ -483,6 +512,11 @@ export default function App() {
     const value = undo ? change.before : change.after
     if (change.type === 'adapter') adapterCommands.restore(value)
     if (change.type === 'trace') traced.setTrace(value)
+    if (change.type === 'teachLength') {
+      teachLengthRef.current = value
+      setTeachLengthState(value)
+      persistTeachLength(value)
+    }
     if (change.type === 'features') {
       featuresRef.current = value
       setFeatures(value)
@@ -529,6 +563,14 @@ export default function App() {
     setNotice((undo ? 'Undid ' : 'Redid ') + change.label + '.')
     return change.label
   }
+
+  // Teach mode's timing panel: the program length and each move's time and speed.
+  const teachTiming = workspace === 'teach' && ready ? {
+    length: teachLength,
+    timings: moveTimings(shownTaught, measureMove, fps),
+    onLength: (seconds) => setTeachLength(Math.round(seconds * fps)),
+    onSpeed: (at, speed) => setSpeed(at, speed),
+  } : null
 
   // Drawing an extrude outline in the viewport: 1 mm steps, or 5 mm with Snap on.
   const featureSketch = useMemo(() => ready ? {
@@ -587,6 +629,9 @@ export default function App() {
     setMeasure(false)
     setFrame(snapshot.frame)
     setTaught(snapshot.taught)
+    teachLengthRef.current = snapshot.teachLength
+    setTeachLengthState(snapshot.teachLength)
+    persistTeachLength(snapshot.teachLength)
     setOverrides(Object.fromEntries(snapshot.pose.map((angle, index) => [index, angle])))
     setServicePose(snapshot.pose)
     adapterCommands.restore(snapshot.adapter)
@@ -637,7 +682,7 @@ export default function App() {
     setProjectBusy(true)
     try {
       const outcome = await saveProject({
-        workspace, frame, pose, taught, adapter: adapterCommands.get_body().dimensions, selected, hidden, isolated, expanded,
+        workspace, frame, pose, taught, teachLength, adapter: adapterCommands.get_body().dimensions, selected, hidden, isolated, expanded,
         grid, wireframe, snap, section, showAxes, explosion,
         service: { joint: serviceJoint, part: servicePart, hidden: serviceHidden, separation },
         cadSource, trace: traced.serialize(), features, pickTool: { mounted: toolMount, retarget },
@@ -721,21 +766,83 @@ export default function App() {
   }
 
   // Saves the shown pose as the keyframe at frame and moves the playhead there, so the arm stays put.
+  // The distances that time a move: the TCP's straight line in mm and the largest joint turn in degrees.
+  function measureMove(previous, key) {
+    const a = viewport.current?.tcpAt(previous.angles).position
+    const b = viewport.current?.tcpAt(key.angles).position
+    return {
+      mm: a && b ? Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) : 0,
+      deg: Math.max(...key.angles.map((angle, index) => Math.abs(angle - previous.angles[index]))),
+    }
+  }
+
+  // Times keyframes that have a speed. Returns { keys, length } with the program lengthened (to whole
+  // seconds) when the keys no longer fit, or null when they would run past the longest program.
+  function timeTaught(keys) {
+    const timed = keys.length > 1 ? retimeKeys(keys, measureMove, fps) : keys
+    const last = timed.at(-1)?.frame ?? 0
+    if (last > teachLimits.max) return null
+    return { keys: timed, length: Math.max(teachLengthRef.current, Math.ceil(last / fps) * fps) }
+  }
+
+  // Commits a change to the taught keyframes, timed, as one Undo step with any longer program it needs.
+  // shown is { before, after } views for Undo. Returns the timed keys, or null when they do not fit.
+  function commitTaught(before, next, label, shown) {
+    const timed = timeTaught(next)
+    if (!timed) {
+      setNotice('That would make the program longer than ' + teachLimits.max / fps + ' s. Raise the speeds or remove poses.')
+      return null
+    }
+    const change = { type: 'taught', label, before, after: timed.keys, ...(shown && { shown }) }
+    const lengthBefore = teachLengthRef.current
+    recordChange(timed.length === lengthBefore ? change
+      : { type: 'batch', label, changes: [change, { type: 'teachLength', label: 'program length', before: lengthBefore, after: timed.length }] })
+    if (timed.length !== lengthBefore) {
+      teachLengthRef.current = timed.length
+      setTeachLengthState(timed.length)
+      persistTeachLength(timed.length)
+    }
+    taughtRef.current = timed.keys
+    setTaught(timed.keys)
+    persistTaughtProgram(timed.keys)
+    return timed.keys
+  }
+
+  // Sets the program length in frames. It cannot cut off a taught pose. Returns an error message or null.
+  function setTeachLength(frames) {
+    const last = taughtRef.current.at(-1)?.frame ?? 0
+    if (!Number.isInteger(frames) || frames < teachLimits.min || frames > teachLimits.max) return 'The program must be ' + teachLimits.min / fps + ' to ' + teachLimits.max / fps + ' s long.'
+    if (frames < last) return 'The last pose is at ' + (last / fps).toFixed(2) + ' s; delete it or move it before shortening the program.'
+    if (frames === teachLengthRef.current) return null
+    setPlaying(false)
+    recordChange({ type: 'teachLength', label: 'program length', before: teachLengthRef.current, after: frames })
+    teachLengthRef.current = frames
+    setTeachLengthState(frames)
+    persistTeachLength(frames)
+    if (frameRef.current > frames) {
+      frameRef.current = frames
+      setFrame(frames)
+    }
+    return null
+  }
+
   function savePoseAt(at, via = '', motion) {
     setPlaying(false)
     const before = taughtRef.current
     const next = saveKeyframe(before, { frame: at, angles: [...poseRef.current], motion })
-    // Undo also puts back the pose that was shown before saving, not only the keyframes.
+    // A speed may move the saved pose and those after it; the playhead follows the saved pose.
+    const index = next.findIndex((key) => key.frame === at)
     const shown = { workspace: workspaceRef.current, frame: frameRef.current, overrides: overridesRef.current }
-    recordChange({ type: 'taught', label: 'taught pose', before, after: next, shown: { before: shown, after: { ...shown, frame: at, overrides: {} } } })
-    taughtRef.current = next
-    setTaught(next)
-    frameRef.current = at
+    const timed = timeTaught(next)
+    const landed = timed ? timed.keys[index].frame : at
+    // Undo also puts back the pose that was shown before saving, not only the keyframes.
+    if (!commitTaught(before, next, 'taught pose', { before: shown, after: { ...shown, frame: landed, overrides: {} } })) return null
+    frameRef.current = landed
     overridesRef.current = {}
-    setFrame(at)
+    setFrame(landed)
     setOverrides({})
-    const where = `Pose saved at frame ${at}${via ? ' via ' + via : ''}.`
-    setNotice(persistTaughtProgram(next) ? where : 'Pose saved for this session. Browser storage is unavailable.')
+    setNotice(`Pose saved at frame ${landed}${via ? ' via ' + via : ''}.`)
+    return landed
   }
 
   function savePose() {
@@ -745,24 +852,31 @@ export default function App() {
   // Sets how the arm reaches the keyframe at a frame: a joint move or a straight TCP line.
   function setMotion(at, motion, via = '') {
     const before = taughtRef.current
-    const next = setKeyframeMotion(before, at, motion)
-    recordChange({ type: 'taught', label: motion + ' move', before, after: next })
-    taughtRef.current = next
-    setTaught(next)
-    persistTaughtProgram(next)
-    const solved = linearMotion(next)?.segments.find((segment) => segment.to === at)
+    const index = before.findIndex((key) => key.frame === at)
+    const next = commitTaught(before, setKeyframeMotion(before, at, motion), motion + ' move')
+    if (!next) return null
+    const solved = linearMotion(next)?.segments.find((segment) => segment.to === next[index].frame)
     setNotice(solved && solved.status !== 'linear'
       ? 'The straight line to frame ' + at + ' is not reachable, so it plays as a joint move.'
       : 'Frame ' + at + ' is reached by a ' + motion + ' move' + (via ? ' via ' + via : '') + '.')
     return solved ?? null
   }
 
+  // Sets the average speed of the move into a keyframe (mm/s for linear, °/s for joint), or clears it
+  // with null so the move keeps its time. Returns an error message, or null when it applied.
+  function setSpeed(at, speed) {
+    const before = taughtRef.current
+    const key = before.find((item) => item.frame === at)
+    if (!key || key === before[0]) return 'Speed is set on a pose that has one before it.'
+    const motion = key.motion ?? 'joint'
+    const [low, high] = speedLimits[motion]
+    if (speed !== null && !(Number.isFinite(speed) && speed >= low && speed <= high)) return 'A ' + motion + ' speed must be ' + low + ' to ' + high + ' ' + speedUnits[motion] + '.'
+    return commitTaught(before, setKeyframeSpeed(before, at, speed), 'move speed') ? null : 'That would make the program too long.'
+  }
+
   function deletePose(at) {
     if (taught.length <= 2) setPlaying(false)
-    const next = taught.filter((key) => key.frame !== at)
-    recordChange({ type: 'taught', label: 'pose deletion', before: taught, after: next })
-    setTaught(next)
-    if (!persistTaughtProgram(next)) setNotice('Browser storage is unavailable.')
+    commitTaught(taughtRef.current, taughtRef.current.filter((key) => key.frame !== at), 'pose deletion')
   }
 
   function seek(next) {
@@ -892,8 +1006,8 @@ export default function App() {
       return
     }
     const cached = teachHits.current.get(shownTaught)
-    if (cached) {
-      setTeachClearance({ keys: shownTaught, collisions: cached })
+    if (cached?.length === teachLength) {
+      setTeachClearance({ keys: shownTaught, collisions: cached.hits })
       return
     }
     setTeachClearance({ keys: shownTaught, checking: true })
@@ -905,7 +1019,7 @@ export default function App() {
       }
     }, 60)
     return () => clearTimeout(timer)
-  }, [ready, workspace, shownTaught])
+  }, [ready, workspace, shownTaught, teachLength])
   useEffect(() => {
     const api = viewport.current
     if (!api || workspace !== 'pick') return
@@ -1232,7 +1346,7 @@ export default function App() {
             </div>}
             {(workspace === 'teach' || workspace === 'pick') && <ToolFrame values={toolValues} axes={showAxes} setAxes={setShowAxes} pick={workspace === 'pick'}
               onTarget={workspace === 'teach' && ready && !preview ? moveTcp : null} />}
-            {workspace === 'teach' && <TeachPanels pose={shownPose} setJoint={setJoint} frame={frame} ready={ready && !preview} onJog={jogTcp} tcpControl={tcpControl} setTcpControl={setTcpControl} keys={shownTaught} onSeek={(at) => { setPlaying(false); seek(at) }} onSave={savePose} onDelete={deletePose} clearance={teachClearance?.keys === shownTaught ? teachClearance : null} onMotion={(at, motion) => setMotion(at, motion)} segments={workspace === 'teach' ? linearMotion(shownTaught)?.segments ?? [] : []} />}
+            {workspace === 'teach' && <TeachPanels pose={shownPose} setJoint={setJoint} frame={frame} ready={ready && !preview} onJog={jogTcp} tcpControl={tcpControl} setTcpControl={setTcpControl} keys={shownTaught} onSeek={(at) => { setPlaying(false); seek(at) }} onSave={savePose} onDelete={deletePose} clearance={teachClearance?.keys === shownTaught ? teachClearance : null} timing={teachTiming} onMotion={(at, motion) => setMotion(at, motion)} segments={workspace === 'teach' ? linearMotion(shownTaught)?.segments ?? [] : []} />}
             {workspace === 'pick' && <PickPanel frame={frame} seek={(at) => { setPlaying(false); seek(at) }}
               mount={toolMount} onMount={setToolMount} retarget={retarget} onRetarget={setRetarget} clearance={clearance} />}
             {workspace === 'service' && <ServicePanels joint={serviceJoint} setJoint={setServiceJoint} separation={separation} setSeparation={setSeparation}

@@ -116,7 +116,9 @@ function TcpJog({ onJog, ready, control, setControl }) {
 }
 
 // segments: the solved linear moves ({ from, to, status, frame, short_mm }) for warnings.
-export function TeachPanels({ pose, setJoint, frame, keys, onSave, onDelete, onSeek, onMotion, segments = [], clearance, onJog, tcpControl, setTcpControl, ready }) {
+// timing: { length (frames), timings (motion.js moveTimings), onLength(seconds), onSpeed(frame, speed | null) },
+// where the two callbacks return an error message or null.
+export function TeachPanels({ pose, setJoint, frame, keys, onSave, onDelete, onSeek, onMotion, segments = [], clearance, timing, onJog, tcpControl, setTcpControl, ready }) {
   const failed = segments.filter((segment) => segment.status !== 'linear')
   const frameIsSaved = keys.some((key) => key.frame === frame)
   return (
@@ -161,7 +163,60 @@ export function TeachPanels({ pose, setJoint, frame, keys, onSave, onDelete, onS
           {keys.length > 0 && <ClearanceReport frame={frame} seek={onSeek} clearance={clearance} against="the robot's own links or the floor" />}
         </div>
       </section>
+      {timing && <TimingPanel {...timing} keys={keys} frame={frame} onSeek={onSeek} ready={ready} />}
     </>
+  )
+}
+
+// A number typed over: Enter or leaving the field commits it, Escape puts it back. Blank commits null.
+function CommitInput({ value, onCommit, label, placeholder, disabled }) {
+  const [draft, setDraft] = useState(null)
+  const shown = draft ?? (value === null ? '' : String(value))
+  return <input className="timing-input" inputMode="decimal" aria-label={label} placeholder={placeholder} disabled={disabled} value={shown}
+    onChange={(event) => setDraft(event.target.value)}
+    onBlur={() => {
+      if (draft === null) return
+      const text = draft.trim()
+      setDraft(null)
+      if (text !== (value === null ? '' : String(value))) onCommit(text === '' ? null : Number(text))
+    }}
+    onKeyDown={(event) => { if (event.key === 'Enter') event.target.blur(); if (event.key === 'Escape') { setDraft(null); event.target.blur() } }} />
+}
+
+const fpsRate = 30
+const round = (value, places) => Number(value.toFixed(places))
+
+// The program's length, its cycle time and each move's time and speed. A move with a speed takes the
+// time it needs at that speed and moves the poses after it; one without keeps its time.
+function TimingPanel({ length, timings, onLength, onSpeed, keys, frame, onSeek, ready }) {
+  const [message, setMessage] = useState('')
+  const cycle = keys.length > 1 ? (keys.at(-1).frame - keys[0].frame) / fpsRate : 0
+  const report = (error) => setMessage(error ?? '')
+  return (
+    <section className="panel mode-panel">
+      <PanelTitle icon={ScanLine} aside={keys.length > 1 ? 'Cycle ' + round(cycle, 2) + ' s' : null}>Motion timing</PanelTitle>
+      <div className="mode-panel-body timing-body">
+        <label className="timing-length"><span>Program length</span>
+          <span><CommitInput label="Program length in seconds" value={round(length / fpsRate, 2)} disabled={!ready}
+            onCommit={(seconds) => report(seconds === null ? 'Type a length in seconds.' : onLength(seconds))} /> s</span>
+        </label>
+        {timings.length > 0 && <ol className="timing-list">
+          {timings.map((move) => <li key={move.to} className={frame === move.to ? 'current' : ''}>
+            <button className="timing-move" onClick={() => onSeek(move.to)}>
+              <strong>F{String(move.from).padStart(3, '0')} → F{String(move.to).padStart(3, '0')}</strong>
+              <span>{move.motion === 'linear' ? 'Linear' : 'Joint'} · {round(move.seconds, 2)} s · {round(move.speed, 1)} {move.unit}</span>
+            </button>
+            <span className="timing-speed">
+              <CommitInput label={'Speed into frame ' + move.to} value={move.set} placeholder="auto" disabled={!ready}
+                onCommit={(speed) => report(onSpeed(move.to, speed))} />
+              <small>{move.unit}</small>
+            </span>
+          </li>)}
+        </ol>}
+        {message && <p className="cad-error" role="alert">{message}</p>}
+        <p className="mode-copy">{timings.length ? 'Type an average speed to time a move by it; leave it blank to keep the move\u2019s time. Later poses move with it.' : 'Save two poses to time the moves between them.'}</p>
+      </div>
+    </section>
   )
 }
 

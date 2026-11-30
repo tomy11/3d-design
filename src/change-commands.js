@@ -16,7 +16,9 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 // Works out what a batch of changes does, step by step, from the project state. Throws a
 // CommandError naming the first change that cannot be applied; changes nothing itself.
 // state: { workspace, frame, pose, overrides, taught, adapter, features }.
-export function planChanges(changes, state, { joints, teachEnd }) {
+// teachEnd is the program's length, where poses may be saved; retime(keys) times keyframes that have a
+// speed (see motion.js retimeKeys), which may lengthen the program up to maxEnd frames.
+export function planChanges(changes, state, { joints, teachEnd, maxEnd = teachEnd, retime = (keys) => keys }) {
   const names = joints.map(({ joint }) => joint)
   if (!Array.isArray(changes) || !changes.length || changes.length > 50) {
     throw new CommandError('INVALID_CHANGES', 'changes must be a list of 1 to 50 changes.')
@@ -78,6 +80,14 @@ export function planChanges(changes, state, { joints, teachEnd }) {
     }
   })
 
+  // Speeds may move saved poses; the playhead follows the last pose saved.
+  if (taught !== state.taught) {
+    const savedAt = view?.frame
+    const index = taught.findIndex((key) => key.frame === savedAt)
+    taught = retime(taught)
+    if (taught.at(-1)?.frame > maxEnd) throw new CommandError('PROGRAM_TOO_LONG', 'With its speeds the program would run past ' + maxEnd + ' frames.')
+    if (index >= 0 && view) view = { ...view, frame: taught[index].frame }
+  }
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
   return {
     adapter: same(adapter, state.adapter) ? null : { before: state.adapter, after: adapter },
@@ -89,7 +99,8 @@ export function planChanges(changes, state, { joints, teachEnd }) {
   }
 }
 
-// read() returns { revision, workspace, frame, pose, overrides, taught, adapter, busy }.
+// read() returns { revision, workspace, frame, pose, overrides, taught, adapter, features, teachEnd, busy },
+// teachEnd being the program's current length. The teachEnd option is the longest it may become.
 // effects: { buildAdapter(dimensions) -> mesh, buildFeatures(spec) -> mesh, show(preview), clear(),
 //   commit(preview) -> label, play(keys), tcpAt(angles), linearMoves(keys) -> segments }. Previews are { id, revision, plan, mesh, featureMesh }.
 export function createChangeCommands({ joints, teachEnd, fps, read, effects, wait = 20000 }) {
@@ -158,7 +169,7 @@ export function createChangeCommands({ joints, teachEnd, fps, read, effects, wai
     if (state.busy) throw fail('WORKBENCH_BUSY', 'The workbench is rebuilding. Retry in a moment.')
     let plan
     try {
-      plan = planChanges(changes, state, { joints, teachEnd })
+      plan = planChanges(changes, state, { joints, teachEnd: state.teachEnd ?? teachEnd, maxEnd: teachEnd, retime: effects.retime })
     } catch (error) {
       error.revision = state.revision
       throw error
@@ -227,13 +238,17 @@ export function createChangeCommands({ joints, teachEnd, fps, read, effects, wai
     }
     if (keys.length < 2) throw fail('NOT_ENOUGH_POSES', 'Motion needs at least two taught poses. Save more with save_pose.')
     effects.play(keys)
+    const timings = effects.timings?.(keys)
     return {
       source: preview_id === undefined ? 'project' : 'preview', revision: read().revision,
-      duration_s: teachEnd / fps, fps,
+      duration_s: (read().teachEnd ?? teachEnd) / fps, fps, cycle_s: Math.round((keys.at(-1).frame - keys[0].frame) / fps * 1000) / 1000,
       keyframes: keys.map((key, index) => {
         const tcp = effects.tcpAt(key.angles)
+        const move = timings?.[index - 1]
         return {
-          frame: key.frame, time_s: Math.round(key.frame / fps * 1000) / 1000, ...(index > 0 && { motion: key.motion ?? 'joint' }),
+          frame: key.frame, time_s: Math.round(key.frame / fps * 1000) / 1000,
+          ...(index > 0 && { motion: key.motion ?? 'joint' }),
+          ...(move && { move_s: Math.round(move.seconds * 1000) / 1000, average_speed: Math.round(move.speed * 10) / 10, speed_unit: move.unit, speed_set: move.set }),
           joints: Object.fromEntries(names.map((joint, index) => [joint, key.angles[index]])), tcp_position_mm: tcp.position,
         }
       }),

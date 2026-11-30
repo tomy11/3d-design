@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as T from 'three'
-import { saveKeyframe, setKeyframeMotion, solveLinearMoves } from '../src/motion.js'
+import { moveTimings, retimeKeys, saveKeyframe, setKeyframeMotion, setKeyframeSpeed, solveLinearMoves } from '../src/motion.js'
 import { solvePose } from '../src/ik.js'
 
 // The same UR-like arm as the IK tests.
@@ -92,4 +92,41 @@ test('saving a pose again keeps its motion, and the motion can be switched', () 
   assert.deepEqual(saveKeyframe(keys, { frame: 30, angles: [2, 0, 0, 0, 0, 0], motion: 'joint' })[1], { frame: 30, angles: [2, 0, 0, 0, 0, 0] })
   assert.deepEqual(setKeyframeMotion(keys, 30, 'joint')[1], { frame: 30, angles: [1, 0, 0, 0, 0, 0] })
   assert.deepEqual(setKeyframeMotion(keys, 0, 'linear')[0], { frame: 0, angles: [0, 0, 0, 0, 0, 0], motion: 'linear' })
+})
+
+// Distances for timing tests: 10 mm and 2° per frame of the original spacing.
+const ruler = (previous, key) => ({ mm: (key.angles[0] - previous.angles[0]) * 10, deg: Math.abs(key.angles[1] - previous.angles[1]) })
+
+test('a keyframe with a speed takes the frames its move needs, and later keyframes follow', () => {
+  const keys = [
+    { frame: 0, angles: [0, 0] },
+    { frame: 30, angles: [30, 60], motion: 'linear', speed: 100 }, // 300 mm at 100 mm/s: 3 s
+    { frame: 60, angles: [30, 80] }, // no speed: keeps its 30-frame gap
+    { frame: 70, angles: [30, 140], speed: 30 }, // 60° at 30 °/s: 2 s
+  ]
+  const timed = retimeKeys(keys, ruler, 30)
+  assert.deepEqual(timed.map((key) => key.frame), [0, 90, 120, 180])
+  assert.equal(retimeKeys(timed, ruler, 30), timed, 'already timed keys are returned as they are')
+  const plain = [{ frame: 0, angles: [0, 0] }, { frame: 15, angles: [1, 1] }]
+  assert.equal(retimeKeys(plain, ruler, 30), plain)
+  // A move too short to measure still takes one frame.
+  assert.deepEqual(retimeKeys([{ frame: 0, angles: [0, 0] }, { frame: 40, angles: [0, 0], speed: 50 }], ruler, 30).map((key) => key.frame), [0, 1])
+})
+
+test('moveTimings reports the time and average speed of each move', () => {
+  const keys = [{ frame: 0, angles: [0, 0] }, { frame: 90, angles: [30, 60], motion: 'linear', speed: 100 }, { frame: 120, angles: [30, 80] }]
+  assert.deepEqual(moveTimings(keys, ruler, 30), [
+    { from: 0, to: 90, motion: 'linear', seconds: 3, distance: 300, speed: 100, unit: 'mm/s', set: 100 },
+    { from: 90, to: 120, motion: 'joint', seconds: 1, distance: 20, speed: 20, unit: '°/s', set: null },
+  ])
+})
+
+test('speeds are kept on resave, cleared with null, and dropped when the motion changes', () => {
+  const keys = [{ frame: 0, angles: [0] }, { frame: 30, angles: [1], motion: 'linear', speed: 80 }]
+  assert.equal(saveKeyframe(keys, { frame: 30, angles: [2] })[1].speed, 80)
+  assert.equal(saveKeyframe(keys, { frame: 30, angles: [2], motion: 'joint' })[1].speed, undefined)
+  assert.equal(setKeyframeSpeed(keys, 30, null)[1].speed, undefined)
+  assert.equal(setKeyframeSpeed(keys, 30, 120)[1].speed, 120)
+  assert.equal(setKeyframeMotion(keys, 30, 'joint')[1].speed, undefined)
+  assert.equal(setKeyframeMotion(keys, 30, 'linear')[1].speed, 80)
 })

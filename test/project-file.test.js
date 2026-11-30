@@ -79,6 +79,17 @@ test('decodeProject keeps linear moves in the taught timeline and rejects unknow
   assert.throws(() => decodeProject(JSON.stringify(project({ taught: [taught[0], { ...taught[1], motion: 'arc' }] })), context), /taught timeline/)
 })
 
+test('decodeProject reads the program length and speeds, and older projects are 4 s long', () => {
+  assert.equal(decodeProject(JSON.stringify(project()), context).teachLength, 120)
+  const taught = [{ frame: 0, angles: [0, 0, 0, 0, 0, 0] }, { frame: 600, angles: [1, 0, 0, 0, 0, 0], motion: 'linear', speed: 250 }]
+  const result = decodeProject(JSON.stringify(project({ teachLength: 900, taught })), context)
+  assert.equal(result.teachLength, 900)
+  assert.equal(result.taught[1].speed, 250)
+  assert.throws(() => decodeProject(JSON.stringify(project({ taught })), context), /taught timeline/)
+  assert.throws(() => decodeProject(JSON.stringify(project({ teachLength: 5000, taught })), context), /program length/)
+  assert.throws(() => decodeProject(JSON.stringify(project({ teachLength: 900, taught: [taught[0], { ...taught[1], speed: -1 }] })), context), /taught timeline/)
+})
+
 test('decodeProject rejects malformed projects', () => {
   assert.throws(() => decodeProject(JSON.stringify({ ...project(), version: 2 }), context), /Unsupported/)
   assert.throws(() => decodeProject(JSON.stringify(project({ pose: [9, 0, 0, 0, 0, 0] })), context), /pose/)

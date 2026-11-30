@@ -2,13 +2,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createRobotCommands } from '../src/robot-commands.js'
 import { createRequestLog } from '../src/mcp-requests.js'
-import { saveKeyframe, setKeyframeMotion } from '../src/motion.js'
+import { moveTimings, retimeKeys, saveKeyframe, setKeyframeMotion, setKeyframeSpeed } from '../src/motion.js'
 
 const joints = ['J1', 'J2', 'J3', 'J4', 'J5', 'J6'].map((joint, index) => ({ joint, limit: index === 2 ? 160 : 360 }))
 
+const measure = (previous, key) => ({ mm: Math.abs(key.angles[0] - previous.angles[0]), deg: Math.max(...key.angles.map((angle, index) => Math.abs(angle - previous.angles[index]))) })
+
 // A tiny stand-in for the workbench: a pose, taught keyframes and an undo history.
 function workbench() {
-  const state = { revision: 4, workspace: 'inspect', frame: 0, pose: [0, -70, 104, -60, 75, 15], taught: [], undo: [], redo: [], busy: false }
+  const state = { revision: 4, workspace: 'inspect', frame: 0, pose: [0, -70, 104, -60, 75, 15], taught: [], teachLength: 120, undo: [], redo: [], busy: false }
   const record = (change) => { state.undo.push(change); state.redo = []; state.revision++ }
   const commands = createRobotCommands({
     joints, teachEnd: 120,
@@ -20,6 +22,23 @@ function workbench() {
       undo() { const change = state.undo.pop(); state.redo.push(change); Object.assign(state, change.before); state.revision++; return change.label },
       redo() { const change = state.redo.pop(); state.undo.push(change); Object.assign(state, change.after); state.revision++; return change.label },
       tcpAt: (angles) => ({ position: [angles[0], 0, 0], rotation: [0, 0, 0] }),
+      // Distances: J1 degrees as mm along X, and the largest joint change.
+      setSpeed(frame, speed) {
+        const before = state.taught
+        const timed = retimeKeys(setKeyframeSpeed(before, frame, speed), measure, 30)
+        if (timed.at(-1).frame > 1800) return 'too long'
+        state.taught = timed
+        state.teachLength = Math.max(state.teachLength, Math.ceil(timed.at(-1).frame / 30) * 30)
+        record({ label: 'move speed', before: { taught: before }, after: { taught: timed } })
+        return null
+      },
+      setLength(frames) {
+        if (frames < (state.taught.at(-1)?.frame ?? 0)) return 'cuts off a pose'
+        state.teachLength = frames
+        record({ label: 'program length', before: {}, after: {} })
+        return null
+      },
+      timings: () => moveTimings(state.taught, measure, 30),
     },
   })
   return { state, commands }
@@ -128,4 +147,30 @@ test('save_pose can save a linear move, and set_keyframe_motion switches an exis
   assert.deepEqual(linear.line, { from: 0, to: 60, status: 'unreachable', length_mm: 300, frame: 20, short_mm: 4.2 })
   assert.throws(() => commands.set_keyframe_motion({ expected_revision: linear.revision, frame: 30, motion: 'linear' }), { code: 'KEYFRAME_NOT_FOUND' })
   assert.throws(() => commands.set_keyframe_motion({ expected_revision: linear.revision, frame: 0, motion: 'linear' }), { code: 'INVALID_FRAME' })
+})
+
+test('set_keyframe_motion can set a move speed, which retimes the poses after it', () => {
+  const { state, commands } = workbench()
+  let rev = commands.set_joint_angles({ expected_revision: 4, angles: { J1: 0 } }).revision
+  rev = commands.save_pose({ expected_revision: rev, frame: 0 }).revision
+  rev = commands.set_joint_angles({ expected_revision: rev, angles: { J1: 90 } }).revision
+  rev = commands.save_pose({ expected_revision: rev, frame: 30, motion: 'linear' }).revision
+  // 90 mm at 15 mm/s takes 6 s: the pose moves to frame 180 and the program grows to 6 s.
+  const timed = commands.set_keyframe_motion({ expected_revision: rev, frame: 30, speed: 15 })
+  assert.equal(timed.frame, 180)
+  assert.deepEqual(timed.move, { from: 0, to: 180, seconds: 6, average_speed: 15, unit: 'mm/s', speed_set: 15 })
+  assert.equal(timed.program_length_s, 6)
+  assert.equal(state.taught[1].speed, 15)
+  assert.throws(() => commands.set_keyframe_motion({ expected_revision: timed.revision, frame: 180, speed: 'fast' }), { code: 'INVALID_SPEED' })
+  assert.throws(() => commands.set_keyframe_motion({ expected_revision: timed.revision, frame: 180 }), { code: 'INVALID_MOTION' })
+})
+
+test('set_program_length changes the length but never cuts off a pose', () => {
+  const { state, commands } = workbench()
+  let rev = commands.set_joint_angles({ expected_revision: 4, angles: { J1: 5 } }).revision
+  rev = commands.save_pose({ expected_revision: rev, frame: 90 }).revision
+  const longer = commands.set_program_length({ expected_revision: rev, seconds: 20 })
+  assert.deepEqual([longer.program_length_s, longer.last_pose_s, state.teachLength], [20, 3, 600])
+  assert.throws(() => commands.set_program_length({ expected_revision: longer.revision, seconds: 2 }), { code: 'INVALID_LENGTH', message: 'cuts off a pose' })
+  assert.throws(() => commands.set_program_length({ expected_revision: longer.revision, seconds: 'long' }), { code: 'INVALID_LENGTH' })
 })

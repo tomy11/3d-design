@@ -7,6 +7,12 @@ import { solvePose } from './ik.js'
 // way for both, so a segment takes as long either way.
 
 export const motionTypes = ['joint', 'linear']
+// The taught program's length in frames (30 FPS): 1 s to 60 s, 4 s to start with.
+export const teachLimits = { min: 30, max: 1800, start: 120 }
+// Average speed of a move into a keyframe: mm/s of the TCP for a linear move, °/s of the joint that
+// turns furthest for a joint move.
+export const speedLimits = { linear: [1, 5000], joint: [1, 720] }
+export const speedUnits = { linear: 'mm/s', joint: '°/s' }
 
 const ease = (t) => t * t * (3 - 2 * t)
 const largestChange = (a, b) => Math.max(...a.map((value, index) => Math.abs(value - b[index])))
@@ -65,19 +71,67 @@ export function solveLinearMoves({ keys, pose, limits, maxStep = 15 }) {
   return { frames, segments }
 }
 
-// Keeps a keyframe's motion when its pose is saved again at the same frame.
+// Keeps a keyframe's motion and speed when its pose is saved again at the same frame.
 export function saveKeyframe(keys, entry) {
   const previous = keys.find((key) => key.frame === entry.frame)
   const motion = entry.motion ?? previous?.motion
-  const next = { frame: entry.frame, angles: entry.angles, ...(motion === 'linear' ? { motion } : {}) }
+  // A speed belongs to one kind of move, so changing the motion drops it.
+  const speed = entry.motion === undefined || entry.motion === previous?.motion ? previous?.speed : undefined
+  const next = { frame: entry.frame, angles: entry.angles, ...(motion === 'linear' ? { motion } : {}), ...(speed ? { speed } : {}) }
   return [...keys.filter((key) => key.frame !== entry.frame), next].sort((a, b) => a.frame - b.frame)
 }
 
-// Sets how the arm reaches one keyframe. Joint moves are stored without a motion field.
+// Sets how the arm reaches one keyframe. Joint moves are stored without a motion field. A speed is in
+// its move's units, so it is dropped when the motion changes.
 export function setKeyframeMotion(keys, frame, motion) {
   return keys.map((key) => {
     if (key.frame !== frame) return key
-    const { motion: _old, ...rest } = key
-    return motion === 'linear' ? { ...rest, motion } : rest
+    const { motion: old, speed: _speed, ...rest } = key
+    const kept = (old ?? 'joint') === motion && key.speed ? { speed: key.speed } : {}
+    return motion === 'linear' ? { ...rest, motion, ...kept } : { ...rest, ...kept }
+  })
+}
+
+// Sets the average speed of the move into a keyframe, or clears it with null.
+export function setKeyframeSpeed(keys, frame, speed) {
+  return keys.map((key) => {
+    if (key.frame !== frame) return key
+    const { speed: _old, ...rest } = key
+    return speed ? { ...rest, speed } : rest
+  })
+}
+
+// measure(previous, key) returns { mm, deg }: the TCP's straight-line distance and the largest joint
+// change between two keyframes. A keyframe with a speed takes as many frames as its move needs at that
+// speed (at least one); one without keeps its gap from the keyframe before. Later keyframes move with
+// it, so the order never changes. Returns the same list when nothing moves.
+export function retimeKeys(keys, measure, fps) {
+  let changed = false
+  const result = [keys[0]]
+  for (let index = 1; index < keys.length; index++) {
+    const key = keys[index]
+    const previous = keys[index - 1]
+    let gap = key.frame - previous.frame
+    if (key.speed) {
+      const { mm, deg } = measure(previous, key)
+      gap = Math.max(1, Math.ceil((key.motion === 'linear' ? mm : deg) / key.speed * fps - 1e-9))
+    }
+    const frame = result[index - 1].frame + gap
+    if (frame !== key.frame) changed = true
+    result.push(frame === key.frame ? key : { ...key, frame })
+  }
+  return changed ? result : keys
+}
+
+// The time and average speed of each move: [{ from, to, motion, seconds, speed, unit, set }], where
+// speed is what the move averages (mm/s or °/s) and set says whether a speed was asked for.
+export function moveTimings(keys, measure, fps) {
+  return keys.slice(1).map((key, index) => {
+    const previous = keys[index]
+    const motion = key.motion ?? 'joint'
+    const seconds = (key.frame - previous.frame) / fps
+    const { mm, deg } = measure(previous, key)
+    const distance = motion === 'linear' ? mm : deg
+    return { from: previous.frame, to: key.frame, motion, seconds, distance, speed: distance / seconds, unit: speedUnits[motion], set: key.speed ?? null }
   })
 }

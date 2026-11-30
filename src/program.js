@@ -1,9 +1,11 @@
 import { MathUtils } from 'three'
 import { joints, keyframes } from './robot'
+import { teachLimits } from './motion'
 
 export const fps = 30
 export const teachEnd = 120
 const storageKey = 'assembly-lab.ur10e.teach.v1'
+const lengthKey = 'assembly-lab.ur10e.teach-length.v1'
 
 export function sampleProgram(keys, frame) {
   if (!keys.length) return keyframes[0].angles
@@ -21,12 +23,35 @@ export function readTaughtProgram() {
     const stored = JSON.parse(localStorage.getItem(storageKey) ?? '[]')
     if (!Array.isArray(stored)) return []
     return [...new Map(stored.filter((key) =>
-      Number.isInteger(key?.frame) && key.frame >= 0 && key.frame <= teachEnd &&
+      Number.isInteger(key?.frame) && key.frame >= 0 && key.frame <= teachLimits.max &&
       Array.isArray(key.angles) && key.angles.length === joints.length &&
       key.angles.every((angle, index) => Number.isFinite(angle) && Math.abs(angle) <= joints[index].limit)
-    ).map((key) => [key.frame, { frame: key.frame, angles: key.angles, ...(key.motion === 'linear' ? { motion: 'linear' } : {}) }])).values()].sort((a, b) => a.frame - b.frame)
+    ).map((key) => [key.frame, {
+      frame: key.frame, angles: key.angles, ...(key.motion === 'linear' ? { motion: 'linear' } : {}),
+      ...(Number.isFinite(key.speed) && key.speed > 0 && key.speed <= 5000 ? { speed: key.speed } : {}),
+    }])).values()].sort((a, b) => a.frame - b.frame)
   } catch {
     return []
+  }
+}
+
+// The taught program's length in frames, never shorter than its last keyframe.
+export function readTeachLength(keys = []) {
+  let stored = teachEnd
+  try {
+    const value = Number(localStorage.getItem(lengthKey))
+    if (Number.isInteger(value) && value >= teachLimits.min && value <= teachLimits.max) stored = value
+  } catch {
+    // Browser storage is unavailable; use the default length.
+  }
+  return Math.max(stored, keys.at(-1)?.frame ?? 0)
+}
+
+export function persistTeachLength(frames) {
+  try {
+    localStorage.setItem(lengthKey, String(frames))
+  } catch {
+    // The length still applies for this session.
   }
 }
 
