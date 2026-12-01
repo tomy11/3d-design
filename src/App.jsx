@@ -22,7 +22,8 @@ import { createLibraryCommands } from './library-commands'
 import { CommandError } from './robot-commands'
 import { describeStep } from './feature-spec'
 import { runCad } from './adapter-client'
-import { decodeProject, desktop, openNativeProject, readBrowserProject, saveGlb, saveProject, saveStep, writeExport } from './project-file'
+import { decodeProject, desktop, openNativeProject, readBrowserProject, saveGlb, saveProject, saveScript, saveStep, writeExport } from './project-file'
+import { taughtUrscript } from './urscript'
 import { createViewport } from './viewport'
 import { WorkspacePanel } from './WorkspacePanel'
 import { partThumbnail } from './part-thumbnail'
@@ -184,6 +185,12 @@ export default function App() {
       setSpeed: (at, speed) => setSpeed(at, speed),
       setLength: (frames) => setTeachLength(frames),
       timings: () => moveTimings(taughtRef.current, measureMove, fps),
+      script: () => taughtScript(),
+      writeScript: async (script, revision) => {
+        const saved = await writeExport('script', script, 'ur10e-taught-program', revision)
+        setNotice('Exported ' + saved.path.split('/').pop() + ' via MCP.')
+        return saved
+      },
       undo: () => moveHistory('undo'),
       redo: () => moveHistory('redo'),
       tcpAt: (angles) => viewport.current.tcpAt(angles),
@@ -330,6 +337,7 @@ export default function App() {
     save_pose: (args) => robotCommands.save_pose(args),
     set_keyframe_motion: (args) => robotCommands.set_keyframe_motion(args),
     set_program_length: (args) => robotCommands.set_program_length(args),
+    export_urscript: (args) => robotCommands.export_urscript(args),
     undo: (args) => robotCommands.undo(args),
     redo: (args) => robotCommands.redo(args),
     preview_changes: (args) => changeCommands.preview_changes(args),
@@ -613,7 +621,25 @@ export default function App() {
     timings: moveTimings(shownTaught, measureMove, fps),
     onLength: (seconds) => setTeachLength(Math.round(seconds * fps)),
     onSpeed: (at, speed) => setSpeed(at, speed),
+    onExport: exportScript,
   } : null
+
+  // The taught program as URScript (see urscript.js).
+  function taughtScript() {
+    const keys = taughtRef.current
+    return taughtUrscript({ keys, segments: linearMotion(keys)?.segments ?? [], fps, tcpAt: (angles) => viewport.current.tcpAt(angles) })
+  }
+
+  async function exportScript() {
+    try {
+      const program = taughtScript()
+      if (await saveScript(program.script)) {
+        setNotice('Exported a URScript program with ' + program.moves + (program.moves === 1 ? ' move' : ' moves') + (program.warnings.length ? '. ' + program.warnings[0] : '.'))
+      }
+    } catch (failure) {
+      setNotice(failure?.message ?? String(failure))
+    }
+  }
 
   // Drawing an extrude outline in the viewport: 1 mm steps, or 5 mm with Snap on.
   const featureSketch = useMemo(() => ready ? {

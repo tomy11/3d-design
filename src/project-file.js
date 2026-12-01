@@ -53,6 +53,13 @@ export async function writeExport(kind, data, stem, revision) {
   return sendExport('write_export', kind, data, stem, { 'x-export-revision': String(revision) })
 }
 
+// Saves a URScript program: a save dialog on the desktop, a download in the browser.
+export async function saveScript(script) {
+  if (desktop) return sendExport('save_script', 'script', script, 'ur10e-taught-program')
+  download(script, 'ur10e-taught-program.script', 'text/plain')
+  return true
+}
+
 export async function saveStep(document, name = 'flange-adapter.step') {
   if (desktop) return command('save_step', { document, name })
   download(document, name, 'model/step')

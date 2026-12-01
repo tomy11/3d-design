@@ -266,9 +266,9 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
   tcpHandle.addEventListener('objectChange', () => {
     if (!tcpHandle.dragging) return
     const start = pivots.map((joint) => T.MathUtils.radToDeg(joint.rotation.z))
-    robot.basis.updateWorldMatrix(true, false)
+    robot.base.updateWorldMatrix(true, false)
     tcpTarget.updateMatrixWorld()
-    const baseTarget = new T.Matrix4().copy(robot.basis.matrixWorld).invert().multiply(tcpTarget.matrixWorld)
+    const baseTarget = new T.Matrix4().copy(robot.base.matrixWorld).invert().multiply(tcpTarget.matrixWorld)
     const result = solveTcp(start, baseTarget)
     tcpReachable = result.converged
     if (!result.converged) return
@@ -394,7 +394,7 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
 
   function toolReadout() {
     robot.tool.updateWorldMatrix(true, false)
-    baseInverse.copy(robot.basis.matrixWorld).invert()
+    baseInverse.copy(robot.base.matrixWorld).invert()
     toolMatrix.multiplyMatrices(baseInverse, robot.tool.matrixWorld)
     if (workspace === 'pick') toolMatrix.multiply(toolOffset.makeTranslation(0, 0, pinchOffset + standoff))
     toolMatrix.decompose(readPosition, readRotation, readScale)
@@ -406,11 +406,11 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
   }
 
   // Solves joints from start so the TCP (tool0, or the gripper TCP in Pick & Place) reaches a pose
-  // given in robot base coordinates as a Matrix4 in metres. The robot is left as it was.
+  // given in the controller's base frame as a Matrix4 in metres. The robot is left as it was.
   function solveTcp(start, baseTarget) {
     const saved = pivots.map((joint) => T.MathUtils.radToDeg(joint.rotation.z))
-    robot.basis.updateWorldMatrix(true, false)
-    const target = new T.Matrix4().multiplyMatrices(robot.basis.matrixWorld, baseTarget)
+    robot.base.updateWorldMatrix(true, false)
+    const target = new T.Matrix4().multiplyMatrices(robot.base.matrixWorld, baseTarget)
     const offset = new T.Matrix4().makeTranslation(0, 0, workspace === 'pick' ? pinchOffset + standoff : 0)
     const result = solvePose({
       pose: (angles) => {
@@ -438,7 +438,7 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
     const angles = state?.angles ?? saved
     robot.setAngles(angles)
     robot.tool.updateWorldMatrix(true, false)
-    baseInverse.copy(robot.basis.matrixWorld).invert()
+    baseInverse.copy(robot.base.matrixWorld).invert()
     toolMatrix.multiplyMatrices(baseInverse, robot.tool.matrixWorld)
     if (shown === 'pick') toolMatrix.multiply(toolOffset.makeTranslation(0, 0, pinchOffset + standoff))
     toolMatrix.decompose(readPosition, readRotation, readScale)
@@ -622,7 +622,7 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       const saved = pivots.map((joint) => T.MathUtils.radToDeg(joint.rotation.z))
       robot.setAngles(angles)
       robot.tool.updateWorldMatrix(true, false)
-      baseInverse.copy(robot.basis.matrixWorld).invert()
+      baseInverse.copy(robot.base.matrixWorld).invert()
       toolMatrix.multiplyMatrices(baseInverse, robot.tool.matrixWorld).decompose(readPosition, readRotation, readScale)
       readEuler.setFromQuaternion(readRotation)
       robot.setAngles(saved)

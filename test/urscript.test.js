@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { rotationVector, taughtUrscript } from '../src/urscript.js'
+
+const near = (actual, expected) => actual.forEach((value, index) => assert.ok(Math.abs(value - expected[index]) < 1e-9, actual + ' vs ' + expected))
+
+test('rotationVector turns ZYX Euler degrees into an axis times angle in radians', () => {
+  near(rotationVector([0, 0, 0]), [0, 0, 0])
+  near(rotationVector([180, 0, 0]), [Math.PI, 0, 0])
+  near(rotationVector([0, 0, 90]), [0, 0, Math.PI / 2])
+  near(rotationVector([0, -45, 0]), [0, -Math.PI / 4, 0])
+  // Rz(90) · Rx(90): a third of a turn about (1, 1, 1).
+  const expected = 2 * Math.PI / 3 / Math.sqrt(3)
+  near(rotationVector([90, 0, 90]), [expected, expected, expected])
+})
+
+const keys = [
+  { frame: 0, angles: [0, -90, 90, -90, -90, 0] },
+  { frame: 60, angles: [30, -90, 90, -90, -90, 0] },
+  { frame: 105, angles: [30, -80, 80, -90, -90, 0], motion: 'linear', speed: 200 },
+  { frame: 135, angles: [0, -80, 80, -90, -90, 0], motion: 'linear' },
+]
+const tcpAt = (angles) => ({ position: [angles[0] * 10, -200, 500], rotation: [180, 0, 0] })
+
+test('taughtUrscript writes one timed move per pose, linear moves as movel', () => {
+  const { script, moves, cycle_s, warnings } = taughtUrscript({ keys, fps: 30, tcpAt, exported: new Date('2026-12-01T00:00:00Z') })
+  assert.equal(moves, 3)
+  assert.equal(cycle_s, 4.5)
+  assert.deepEqual(warnings, [])
+  assert.match(script, /^def assembly_lab_program\(\):\n/)
+  assert.match(script, /exported 2026-12-01/)
+  assert.match(script, /set_tcp\(p\[0, 0, 0, 0, 0, 0\]\)/)
+  assert.match(script, /movej\(\[0\.000000, -1\.570796, 1\.570796, -1\.570796, -1\.570796, 0\.000000\], a=0\.8, v=0\.5\)/)
+  assert.match(script, /movej\(\[0\.523599, -1\.570796, [^\]]+\], t=2\.000\)/)
+  assert.match(script, /movel\(\[0\.523599, -1\.396263, [^\]]+\], t=1\.500\)/)
+  assert.match(script, /linear move, 1\.500 s, timed at 200 mm\/s/)
+  assert.match(script, /# TCP p\[0\.30000, -0\.20000, 0\.50000, 3\.14159, 0\.00000, 0\.00000\]/)
+  assert.match(script, /\nend\n$/)
+  assert.equal(script.match(/\n {2}move[jl]\(/g).length, 4)
+})
+
+test('a linear move whose line failed is exported as the joint move it plays as', () => {
+  const { script, warnings } = taughtUrscript({ keys, segments: [{ to: 105, status: 'linear' }, { to: 135, status: 'flip' }], fps: 30, tcpAt })
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /frame 135 turns the arm into another configuration/)
+  assert.match(script, /frame 135 \(4\.50 s\): joint move/)
+  assert.equal(script.match(/movel\(/g).length, 1)
+})
+
+test('taughtUrscript needs two poses', () => {
+  assert.throws(() => taughtUrscript({ keys: keys.slice(0, 1), fps: 30, tcpAt }), /at least two poses/)
+})

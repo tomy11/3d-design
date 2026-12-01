@@ -138,7 +138,20 @@ export function createRobotCommands({ joints, teachEnd, read, effects }) {
     return { revision: after.revision, [direction === 'undo' ? 'undone' : 'redone']: label, can_undo: after.canUndo, can_redo: after.canRedo }
   }
 
+  // Writes the taught program as a URScript file into the export folder. effects.script() returns
+  // { script, moves, cycle_s, warnings } or throws when there are too few poses;
+  // effects.writeScript(script, revision) returns { path, bytes }.
+  async function export_urscript({ expected_revision } = {}) {
+    checkRevision(expected_revision)
+    const { revision, taught } = read()
+    if (taught.length < 2) throw fail('NOT_ENOUGH_POSES', 'Save at least two poses in Teach mode to export a program.')
+    const program = effects.script()
+    const saved = await effects.writeScript(program.script, revision)
+    return { revision, path: saved.path, bytes: saved.bytes, moves: program.moves, cycle_s: program.cycle_s, warnings: program.warnings, script: program.script }
+  }
+
   return {
+    export_urscript,
     set_joint_angles,
     save_pose,
     set_keyframe_motion,

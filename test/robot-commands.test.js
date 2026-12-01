@@ -16,6 +16,8 @@ function workbench() {
     joints, teachEnd: 120,
     read: () => ({ ...state, poseCount: state.taught.length, canUndo: state.undo.length > 0, canRedo: state.redo.length > 0 }),
     effects: {
+      script: () => ({ script: 'def p():\nend\n', moves: state.taught.length - 1, cycle_s: 1, warnings: [] }),
+      writeScript: async (script, revision) => ({ path: '/exports/ur10e-taught-program-r' + revision + '.script', bytes: script.length }),
       setPose(angles) { record({ label: 'joint angles', before: { pose: state.pose, workspace: state.workspace }, after: { pose: angles, workspace: 'teach' } }); state.pose = angles; state.workspace = 'teach'; state.frame = 0 },
       savePose(frame, motion) { const before = state.taught; state.taught = saveKeyframe(before, { frame, angles: state.pose, motion }); state.frame = frame; record({ label: 'taught pose', before: { taught: before }, after: { taught: state.taught } }) },
       setMotion(frame, motion) { const before = state.taught; state.taught = setKeyframeMotion(before, frame, motion); record({ label: motion + ' move', before: { taught: before }, after: { taught: state.taught } }); return motion === 'linear' ? { from: 0, to: frame, status: 'unreachable', frame: 20, short_mm: 4.2, length_mm: 300 } : null },
@@ -173,4 +175,14 @@ test('set_program_length changes the length but never cuts off a pose', () => {
   assert.deepEqual([longer.program_length_s, longer.last_pose_s, state.teachLength], [20, 3, 600])
   assert.throws(() => commands.set_program_length({ expected_revision: longer.revision, seconds: 2 }), { code: 'INVALID_LENGTH', message: 'cuts off a pose' })
   assert.throws(() => commands.set_program_length({ expected_revision: longer.revision, seconds: 'long' }), { code: 'INVALID_LENGTH' })
+})
+
+test('export_urscript needs two poses and writes the script for the revision read', async () => {
+  const { state, commands } = workbench()
+  await assert.rejects(commands.export_urscript({ expected_revision: 4 }), (error) => error.code === 'NOT_ENOUGH_POSES')
+  await assert.rejects(commands.export_urscript({ expected_revision: 3 }), (error) => error.code === 'REVISION_CONFLICT')
+  state.taught = [{ frame: 0, angles: [0, 0, 0, 0, 0, 0] }, { frame: 30, angles: [10, 0, 0, 0, 0, 0] }]
+  const written = await commands.export_urscript({ expected_revision: 4 })
+  assert.deepEqual({ ...written, script: undefined }, { revision: 4, path: '/exports/ur10e-taught-program-r4.script', bytes: 13, moves: 1, cycle_s: 1, warnings: [], script: undefined })
+  assert.equal(written.script, 'def p():\nend\n')
 })

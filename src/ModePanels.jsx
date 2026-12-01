@@ -42,7 +42,7 @@ export function ToolFrame({ values, axes, setAxes, pick = false, onTarget = null
               </div>),
           )}
         </div>
-        <div className="tool-note"><span>{onTarget ? 'Type a value to move the TCP there' : 'Robot base coordinates'}</span>
+        <div className="tool-note"><span>{onTarget ? 'Type a value to move the TCP there' : 'Base frame, as PolyScope shows it'}</span>
           <Button size="sm" variant="ghost" className="axes-button" aria-pressed={axes} onClick={() => setAxes(!axes)}><Axis3D size={14} /> Axes</Button>
         </div>
       </div>
@@ -188,7 +188,7 @@ const round = (value, places) => Number(value.toFixed(places))
 
 // The program's length, its cycle time and each move's time and speed. A move with a speed takes the
 // time it needs at that speed and moves the poses after it; one without keeps its time.
-function TimingPanel({ length, timings, onLength, onSpeed, keys, frame, onSeek, ready }) {
+function TimingPanel({ length, timings, onLength, onSpeed, onExport, keys, frame, onSeek, ready }) {
   const [message, setMessage] = useState('')
   const cycle = keys.length > 1 ? (keys.at(-1).frame - keys[0].frame) / fpsRate : 0
   const report = (error) => setMessage(error ?? '')
@@ -214,6 +214,8 @@ function TimingPanel({ length, timings, onLength, onSpeed, keys, frame, onSeek, 
           </li>)}
         </ol>}
         {message && <p className="cad-error" role="alert">{message}</p>}
+        <Button type="button" variant="outline" className="w-full" disabled={!ready || keys.length < 2} onClick={onExport}
+          title="A URScript program for the UR10e with one timed move per pose"><Download size={15} /> Export URScript</Button>
         <p className="mode-copy">{timings.length ? 'Type an average speed to time a move by it; leave it blank to keep the move\u2019s time. Later poses move with it.' : 'Save two poses to time the moves between them.'}</p>
       </div>
     </section>

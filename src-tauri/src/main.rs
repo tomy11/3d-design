@@ -126,13 +126,15 @@ fn save_with_dialog(
 // Exports arrive as raw bytes with their kind and name in headers. STEP is text that must start
 // like a STEP file; GLB must start with the glTF binary magic.
 const GLB_LIMIT: usize = 200 * 1024 * 1024;
-const EXPORT_STEMS: [&str; 6] = [
+const SCRIPT_LIMIT: usize = 1024 * 1024;
+const EXPORT_STEMS: [&str; 7] = [
     "flange-adapter",
     "traced-part",
     "feature-part",
     "universal-robots-ur10e",
     "ur10e-pick-and-place",
     "concept-joint-drive",
+    "ur10e-taught-program",
 ];
 
 fn export_parts<'a>(request: &'a tauri::ipc::Request<'_>) -> Result<(&'static str, &'a [u8], String), String> {
@@ -143,6 +145,7 @@ fn export_parts<'a>(request: &'a tauri::ipc::Request<'_>) -> Result<(&'static st
     let ext = match header("x-export-kind") {
         "step" if bytes.len() <= STEP_LIMIT && bytes.starts_with(b"ISO-10303-21;") => "step",
         "glb" if bytes.len() <= GLB_LIMIT && bytes.starts_with(b"glTF") => "glb",
+        "script" if bytes.len() <= SCRIPT_LIMIT && bytes.starts_with(b"def ") && std::str::from_utf8(bytes).is_ok() => "script",
         _ => return Err("The generated export is invalid.".into()),
     };
     // Only known names are accepted from the page.
@@ -214,6 +217,15 @@ async fn save_glb(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<bo
     save_with_dialog(&app, "glTF binary", "glb", &format!("{stem}.glb"), bytes)
 }
 
+#[tauri::command]
+async fn save_script(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<bool, String> {
+    let (ext, bytes, stem) = export_parts(&request)?;
+    if ext != "script" {
+        return Err("The generated program is invalid.".into());
+    }
+    save_with_dialog(&app, "URScript program", "script", &format!("{stem}.script"), bytes)
+}
+
 fn main() {
     #[cfg(unix)]
     {
@@ -247,6 +259,7 @@ fn main() {
             save_project,
             save_step,
             save_glb,
+            save_script,
             write_export,
             mcp::mcp_connect,
             mcp::mcp_reply
@@ -258,6 +271,7 @@ fn main() {
         save_project,
         save_step,
         save_glb,
+        save_script,
         write_export
     ]);
 

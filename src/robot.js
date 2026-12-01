@@ -58,6 +58,8 @@ export async function loadRobot() {
   const objects = { robot: plant }
   const basis = group(plant, 'URDF_Z_up')
   basis.rotation.x = -Math.PI / 2
+  // base_link_inertia is turned half a turn from base_link, the same as the controller's base frame,
+  // so TCP poses read against it match what PolyScope shows.
   const baseInertia = group(basis, 'base_link_inertia')
   baseInertia.rotation.z = Math.PI
   let parent = baseInertia
@@ -144,7 +146,7 @@ export async function loadRobot() {
     }
   }
 
-  return { plant, objects, pivots, visuals, tool, basis, setAngles, separate }
+  return { plant, objects, pivots, visuals, tool, basis, base: baseInertia, setAngles, separate }
 }
 
 export function makeMotionClip(pivots, name, end, sample) {
