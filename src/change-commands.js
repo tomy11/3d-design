@@ -34,6 +34,9 @@ export function planChanges(changes, state, { joints, teachEnd, maxEnd = teachEn
   changes.forEach((change, index) => {
     const bad = (code, message) => new CommandError(code, 'changes[' + index + ']: ' + message)
     const type = change?.type
+    // A project may have no part of a kind: state.adapter or state.features is null then.
+    if (type === 'adapter_dimensions' && !adapter) throw bad('PART_NOT_FOUND', 'The project has no flange adapter part.')
+    if (type === 'part_steps' && !features) throw bad('PART_NOT_FOUND', 'The project has no step-built part.')
     if (type === 'adapter_dimensions') {
       const patch = change.dimensions
       if (!patch || typeof patch !== 'object' || Array.isArray(patch) || !Object.keys(patch).length || Object.keys(patch).some((key) => !dimensionKeys.has(key))) {

@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
-  Box, Boxes, CircleHelp, Download, Focus, Maximize2, Minimize2, PanelRight, PanelBottom, FolderOpen, Magnet, Redo2, Ruler, Save, Scissors, Undo2, Grid2X2, Layers3, Expand, Maximize, MousePointer2, Move, Pause, Play, RotateCcw, RotateCw, ScanLine, SlidersHorizontal, Wrench, X,
+  Box, Boxes, CircleHelp, Download, Focus, Maximize2, Minimize2, PanelLeft, PanelRight, PanelBottom, FolderOpen, Magnet, Redo2, Ruler, Save, Scissors, Undo2, Grid2X2, Layers3, Expand, Maximize, MousePointer2, Move, Pause, Play, RotateCcw, RotateCw, ScanLine, SlidersHorizontal, Wrench, X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { hierarchy, joints, keyframes, licenseUrl, meshCount, sourceUrl } from './robot'
@@ -18,9 +18,16 @@ import { useDesktopMcp } from './desktop-mcp'
 import { createRobotCommands } from './robot-commands'
 import { createPartCommands } from './part-commands'
 import { createChangeCommands } from './change-commands'
+import { createLibraryCommands } from './library-commands'
+import { CommandError } from './robot-commands'
+import { describeStep } from './feature-spec'
 import { runCad } from './adapter-client'
 import { decodeProject, desktop, openNativeProject, readBrowserProject, saveGlb, saveProject, saveStep, writeExport } from './project-file'
 import { createViewport } from './viewport'
+import { WorkspacePanel } from './WorkspacePanel'
+import { partThumbnail } from './part-thumbnail'
+import { traceToSpec } from './trace'
+import { addPart, blankPart, changedKinds, encodeLibrary, defaultLibrary, fillData, findPart, kindLabels, legacyIds, openPart, partData, removePart, renamePart } from './part-library'
 import { moveTimings, retimeKeys, saveKeyframe, setKeyframeMotion, setKeyframeSpeed, speedLimits, speedUnits, teachLimits } from './motion'
 
 // The trace workbench (image tracing, straightening, mesh tools) loads the first time it is opened.
@@ -46,6 +53,9 @@ const modes = [
   { id: 'cad', label: 'CAD', icon: SlidersHorizontal },
 ]
 
+// A STEP file name from a part name: letters, digits, spaces, - and _ only.
+const stepFileName = (name) => (name.normalize('NFC').replace(/[^\p{L}\p{M}\p{N} _-]+/gu, '-').replace(/^[ -]+|[ -]+$/g, '') || 'part') + '.step'
+
 export default function App() {
   const mount = useRef(null)
   const splitterDrag = useRef(null)
@@ -70,7 +80,17 @@ export default function App() {
     useSyncExternalStore(adapterCommands.subscribe, adapterCommands.getSnapshot)
   const [cadMeshBuilding, setCadMeshBuilding] = useState(false)
   const [cadError, setCadError] = useState('')
-  const [cadSource, setCadSource] = useState('adapter')
+  // The project's parts (see part-library.js). CAD mode shows the active one; its kind picks the editor.
+  const [library, setLibraryState] = useState(defaultLibrary)
+  const libraryRef = useRef(library)
+  libraryRef.current = library
+  const activePart = findPart(library, library.active)
+  const cadSource = activePart.kind
+  // Part pictures for the Workspace list: id -> { url, data }, data being what the picture shows.
+  const [thumbs, setThumbs] = useState({})
+  const [partsPanel, setPartsPanel] = useState(true)
+  // Part data that could not be drawn (a trace with no outline yet), so it is not tried again.
+  const thumbFailed = useRef(new WeakSet())
   // The feature part: an ordered list of steps, rebuilt from the first whenever a step changes.
   const [features, setFeatures] = useState(featureDefaults)
   const featuresRef = useRef(features)
@@ -172,8 +192,7 @@ export default function App() {
   // Refs, so a call right after build_trace_solid sees the solid it built before React re-renders.
   const builtTraceRef = useRef(null)
   builtTraceRef.current = traced.traceSpec
-  const cadSourceRef = useRef(cadSource)
-  cadSourceRef.current = cadSource
+  const cadSourceRef = { get current() { return findPart(libraryRef.current, libraryRef.current.active).kind } }
   const partCommands = createPartCommands({
     read: () => {
       const built = builtTraceRef.current
@@ -190,7 +209,6 @@ export default function App() {
       buildTrace: (spec) => runCad('mesh', spec, 'trace'),
       showTrace: (spec) => {
         builtTraceRef.current = spec
-        cadSourceRef.current = 'trace'
         setCadSource('trace')
         switchWorkspace('cad')
         traced.build()
@@ -199,7 +217,6 @@ export default function App() {
       buildFeatures: (spec) => buildFeatures(spec),
       setFeatures: (spec) => {
         changeFeatures(spec, 'steps via MCP')
-        cadSourceRef.current = 'feature'
         setCadSource('feature')
         switchWorkspace('cad')
         setNotice('Part steps updated via MCP.')
@@ -223,7 +240,8 @@ export default function App() {
       const view = previewRef.current?.saved ?? { workspace: workspaceRef.current, frame: frameRef.current, overrides: overridesRef.current }
       return {
         revision: editRevision.current, ...view, pose: projectPoseAt(view), taught: taughtRef.current,
-        adapter: adapterCommands.get_body().dimensions, features: featuresRef.current, teachEnd: teachLengthRef.current,
+        adapter: libraryRef.current.current.adapter ? adapterCommands.get_body().dimensions : null,
+        features: libraryRef.current.current.feature ? featuresRef.current : null, teachEnd: teachLengthRef.current,
         busy: adapterCommands.getSnapshot().building,
       }
     },
@@ -257,6 +275,23 @@ export default function App() {
     read: () => changeHost.current.read(),
     effects: new Proxy({}, { get: (_, name) => (...args) => changeHost.current.effects[name](...args) }),
   }))
+  const libraryCommands = createLibraryCommands({
+    read: () => ({ revision: editRevision.current, library: libraryRef.current, busy: adapterCommands.getSnapshot().building, previewing: Boolean(previewRef.current) }),
+    effects: {
+      open: (id) => {
+        openPartById(id, ' via MCP')
+        setNotice('Opened ' + findPart(libraryRef.current, id).name + ' via MCP.')
+      },
+      create: ({ kind, name, copyOf }) => {
+        const made = createPart(kind, { name, copyOf, via: ' via MCP' })
+        setNotice('Added ' + made.name + ' via MCP.')
+        return made
+      },
+      rename: (id, name) => renamePartById(id, name, ' via MCP'),
+      remove: (id) => deletePartById(id, ' via MCP'),
+      mount: (id) => mountPartById(id, ' via MCP'),
+    },
+  })
   const rotateMcpProjectId = useDesktopMcp(ready, {
     get_scene: () => ({ revision: editRevision.current, ...viewport.current.sceneReadout(cadSource) }),
     get_robot_pose: () => ({
@@ -269,16 +304,27 @@ export default function App() {
         poses: taughtRef.current.map((key, index) => ({ frame: key.frame, ...(index > 0 && { motion: key.motion ?? 'joint', ...(key.speed && { speed: key.speed }) }) })),
       },
     }),
-    get_body: (args) => args?.id === 'traced-part' ? partCommands.tracedBody() : args?.id === 'feature-part' ? partCommands.readFeaturePart() : adapterCommands.get_body(args),
-    set_part_steps: (args) => partCommands.set_part_steps(args),
-    build_trace_solid: (args) => partCommands.build_trace_solid(args),
-    export_step: (args) => partCommands.export_step(args),
+    get_body: (args) => readBody(args?.id),
+    list_parts: () => libraryCommands.list_parts(),
+    open_part: (args) => libraryCommands.open_part(args),
+    create_part: (args) => libraryCommands.create_part(args),
+    rename_part: (args) => libraryCommands.rename_part(args),
+    delete_part: (args) => libraryCommands.delete_part(args),
+    mount_part: (args) => libraryCommands.mount_part(args),
+    set_part_steps: async (args) => named(await partCommands.set_part_steps(args), openOf('feature')),
+    build_trace_solid: async (args) => named(await partCommands.build_trace_solid(args), openOf('trace')),
+    export_step: (args) => exportPartStep(args),
     export_glb: (args) => partCommands.export_glb(args),
     set_adapter_dimensions: async (args) => {
+      const target = libraryCommands.part(args.id ?? legacyIds.adapter)
+      if (target.kind !== 'adapter') throw new CommandError('BODY_NOT_FOUND', target.name + ' is not a flange adapter.', adapterCommands.getSnapshot().revision)
+      if (libraryRef.current.current.adapter !== target.id) {
+        throw new CommandError('PART_NOT_OPEN', target.name + ' is not open. Call open_part first.', adapterCommands.getSnapshot().revision)
+      }
       const before = adapterCommands.getSnapshot().revision
-      const body = await adapterCommands.set_adapter_dimensions(args)
-      if (body.revision !== before) setNotice('Flange adapter dimensions updated via MCP.')
-      return body
+      const body = await adapterCommands.set_adapter_dimensions({ ...args, id: legacyIds.adapter })
+      if (body.revision !== before) setNotice(target.name + ' dimensions updated via MCP.')
+      return named(body, target)
     },
     set_joint_angles: (args) => robotCommands.set_joint_angles(args),
     save_pose: (args) => robotCommands.save_pose(args),
@@ -389,9 +435,7 @@ export default function App() {
       frameRef.current = job.plan.view.frame
     } else {
       // A part change shows the feature part; an adapter-only change shows the adapter.
-      const source = job.plan.features ? 'feature' : 'adapter'
-      cadSourceRef.current = source
-      setCadSource(source)
+      setCadSource(job.plan.features ? 'feature' : 'adapter')
       switchWorkspace('cad')
     }
     setNotice('Previewing ' + job.plan.summary.length + (job.plan.summary.length === 1 ? ' change' : ' changes') + ' from MCP.')
@@ -405,10 +449,7 @@ export default function App() {
     setPreview(null)
     setPlaying(false)
     const { saved } = shown
-    if (saved.cadSource !== cadSourceRef.current) {
-      cadSourceRef.current = saved.cadSource
-      setCadSource(saved.cadSource)
-    }
+    setCadSource(saved.cadSource)
     switchWorkspace(saved.workspace)
     setFrame(saved.frame)
     setOverrides(saved.overrides)
@@ -474,7 +515,8 @@ export default function App() {
   }
 
   function recordChange(change) {
-    if (change.type !== 'batch' && JSON.stringify(change.before) === JSON.stringify(change.after)) return
+    // Part lists hold whole parts, images and all, so they are not compared.
+    if (change.type !== 'batch' && change.type !== 'parts' && JSON.stringify(change.before) === JSON.stringify(change.after)) return
     const stack = history.current.undo
     stack.push(change)
     if (stack.length > 100) stack.shift()
@@ -511,6 +553,7 @@ export default function App() {
     }
     const value = undo ? change.before : change.after
     if (change.type === 'adapter') adapterCommands.restore(value)
+    if (change.type === 'parts') applyLibrary(value)
     if (change.type === 'trace') traced.setTrace(value)
     if (change.type === 'teachLength') {
       teachLengthRef.current = value
@@ -590,6 +633,174 @@ export default function App() {
     setFeatures(next)
   }
 
+  // The data of the current part of a kind, which lives in that kind's editor.
+  function livePart(kind) {
+    if (kind === 'adapter') return adapterCommands.get_body().dimensions
+    if (kind === 'feature') return featuresRef.current
+    return traced.snapshot()
+  }
+
+  function loadEditor(kind, data) {
+    if (kind === 'adapter') adapterCommands.restore(data)
+    if (kind === 'feature') {
+      featuresRef.current = data
+      setFeatures(data)
+    }
+    if (kind === 'trace') traced.restore(data)
+  }
+
+  function commitLibrary(next) {
+    libraryRef.current = next
+    setLibraryState(next)
+  }
+
+  // Makes a library the project's, loading the editors of the kinds whose current part changes.
+  function applyLibrary(target) {
+    for (const kind of changedKinds(libraryRef.current, target)) loadEditor(kind, findPart(target, target.current[kind]).data)
+    commitLibrary(target)
+  }
+
+  // Shows another current part in CAD mode. Not an edit: no editor changes.
+  function setCadSource(kind) {
+    const present = libraryRef.current
+    const id = present.current[kind]
+    if (id && present.active !== id) commitLibrary({ ...present, active: id })
+  }
+
+  // One Undo step for a change to the part list. change(library) gets the list with every part's
+  // data filled in, so a part leaving its editor keeps its latest edits. Returns the new list.
+  function editLibrary(change, label) {
+    const before = fillData(libraryRef.current, livePart)
+    const after = change(before)
+    recordChange({ type: 'parts', label, before, after })
+    applyLibrary(after)
+    return after
+  }
+
+  // Opens a part in CAD mode. Opening a part that is not in its editor loads it there, as an Undo step.
+  function openPartById(id, via = '') {
+    const present = libraryRef.current
+    const part = findPart(present, id)
+    if (present.current[part.kind] === id) commitLibrary({ ...present, active: id })
+    else editLibrary((filled) => openPart(filled, id), 'open ' + part.name + via)
+    switchWorkspace('cad')
+  }
+
+  function createPart(kind, { name, copyOf, via = '' } = {}) {
+    const source = copyOf ? findPart(libraryRef.current, copyOf) : null
+    const after = editLibrary((filled) => addPart(filled, source
+      ? { kind: source.kind, name: name ?? freeCopyName(filled, source.name), data: partData(filled, source.id, livePart) }
+      : { kind, name, data: blankPart(kind) }), (source ? 'duplicate ' + source.name : 'new ' + kindLabels[kind].toLowerCase()) + via)
+    switchWorkspace('cad')
+    return findPart(after, after.active)
+  }
+
+  function freeCopyName(library, name) {
+    const names = new Set(library.parts.map((part) => part.name))
+    const base = (name + ' copy').slice(0, 60)
+    let candidate = base
+    for (let number = 2; names.has(candidate); number++) candidate = (name.slice(0, 50) + ' copy ' + number)
+    return candidate
+  }
+
+  function renamePartById(id, name, via = '') {
+    const part = findPart(libraryRef.current, id)
+    return editLibrary((filled) => renamePart(filled, id, name), 'rename ' + part.name + via)
+  }
+
+  function deletePartById(id, via = '') {
+    const part = findPart(libraryRef.current, id)
+    const after = editLibrary((filled) => removePart(filled, id), 'delete ' + part.name + via)
+    setNotice('Deleted ' + part.name + '. Undo brings it back.')
+    return after
+  }
+
+  function mountPartById(id, via = '') {
+    const part = findPart(libraryRef.current, id)
+    return editLibrary((filled) => ({ ...filled, mounted: id }), 'mount ' + part.name + ' on the flange' + via)
+  }
+
+  // Runs a part list action from the Workspace panel, showing why it failed when it did.
+  function partAction(run) {
+    try {
+      run()
+    } catch (failure) {
+      setNotice(failure?.message ?? String(failure))
+    }
+  }
+
+  // The open part of a kind, or an error for MCP when the project has none.
+  function openOf(kind) {
+    const id = libraryRef.current.current[kind]
+    if (!id) throw new CommandError('PART_NOT_FOUND', 'The project has no ' + kindLabels[kind].toLowerCase() + ' part. Add one with create_part.', editRevision.current)
+    return findPart(libraryRef.current, id)
+  }
+
+  // A body from the part commands, under the part's own id and name.
+  const named = (body, part) => ({ ...body, id: part.id, name: part.name, kind: part.kind })
+
+  // get_body for any part. Open parts report everything their editor knows; the others report their
+  // data, and need open_part before they can be edited or built.
+  async function readBody(id = legacyIds.adapter) {
+    const part = libraryCommands.part(id)
+    if (libraryRef.current.current[part.kind] === part.id) {
+      const body = part.kind === 'adapter' ? adapterCommands.get_body() : part.kind === 'feature' ? await partCommands.readFeaturePart() : partCommands.tracedBody()
+      return { ...named(body, part), open: true }
+    }
+    const base = { ...named({ revision: editRevision.current, units: 'mm' }, part), open: false, note: 'Call open_part to edit or build this part.' }
+    if (part.kind === 'adapter') return { ...base, dimensions: part.data }
+    if (part.kind === 'feature') {
+      return { ...base, steps: part.data.steps.map((step, index) => ({ index: index + 1, summary: describeStep(step), ...step })), material: part.data.material ?? 'aluminium' }
+    }
+    const result = traceToSpec(part.data.trace)
+    return { ...base, mode: result.spec?.mode ?? null, view_sizes: result.sizes ?? {}, problem: result.error ?? null }
+  }
+
+  // export_step for any part: open parts through the part commands, the others built from their data.
+  async function exportPartStep(args) {
+    const library = libraryRef.current
+    const part = libraryCommands.part(args.body ?? library.active)
+    if (library.current[part.kind] === part.id) return { ...await partCommands.export_step({ ...args, body: legacyIds[part.kind] }), body: part.id, name: part.name }
+    const revision = editRevision.current
+    const conflict = () => new CommandError('REVISION_CONFLICT', 'The project has changed. Read it again and retry with its revision.', editRevision.current)
+    if (args.expected_revision !== revision) throw conflict()
+    const spec = part.kind === 'trace' ? traceToSpec(part.data.trace).spec : part.data
+    if (!spec) throw new CommandError('TRACE_INVALID', part.name + ' has no outline to build yet.', revision)
+    let document
+    try {
+      document = await runCad('step', spec, part.kind === 'adapter' ? undefined : part.kind)
+    } catch (cause) {
+      throw new CommandError('BUILD_FAILED', 'Open CASCADE could not make the STEP file. ' + (cause?.message ?? String(cause)), revision)
+    }
+    if (editRevision.current !== revision) throw conflict()
+    const saved = await writeExport('step', document, legacyIds[part.kind], revision)
+    setNotice('Exported ' + saved.path.split('/').pop() + ' via MCP.')
+    return { body: part.id, name: part.name, revision, path: saved.path, bytes: saved.bytes, solids: (document.match(/MANIFOLD_SOLID_BREP/g) ?? []).length }
+  }
+
+  // A part's mesh, built from its data: { mesh, turn } or null when it cannot be built yet.
+  async function partMesh(id) {
+    const present = libraryRef.current
+    const part = findPart(present, id)
+    if (!part) return null
+    const current = present.current[part.kind] === id
+    if (part.kind === 'adapter') return { mesh: current ? adapterCommands.getSnapshot().mesh ?? await runCad('mesh', adapterCommands.get_body().dimensions) : await runCad('mesh', part.data) }
+    if (part.kind === 'feature') return { mesh: current ? await buildFeatures(featuresRef.current) : await runCad('mesh', part.data, 'feature') }
+    const spec = current ? builtTraceRef.current : traceToSpec(part.data.trace).spec
+    return spec ? { mesh: await runCad('mesh', spec, 'trace'), turn: spec.mode === 'revolve' } : null
+  }
+
+  // What a part's picture shows: its data, so the picture is redrawn when the part changes.
+  function thumbKey(part) {
+    if (libraryRef.current.current[part.kind] !== part.id) return part.data
+    return part.kind === 'adapter' ? adapterCommands.getSnapshot().dimensions : part.kind === 'feature' ? featuresRef.current : builtTraceRef.current
+  }
+
+  function rememberThumb(id, key, mesh) {
+    const url = partThumbnail(mesh)
+    if (url) setThumbs((all) => ({ ...all, [id]: { url, key } }))
+  }
+
   async function applyDimensions(next) {
     try {
       await adapterCommands.set_adapter_dimensions({ dimensions: next, expected_revision: adapterRevision })
@@ -604,9 +815,7 @@ export default function App() {
       const tracing = cadSource === 'trace'
       const featured = cadSource === 'feature'
       const document = tracing ? await runCad('step', traceSpec, 'trace') : featured ? await runCad('step', features, 'feature') : await runCad('step', adapterCommands.get_body().dimensions)
-      if (await saveStep(document, tracing ? 'traced-part.step' : featured ? 'feature-part.step' : 'flange-adapter.step')) {
-        setNotice(tracing ? 'Traced part exported as STEP.' : featured ? 'Feature part exported as STEP.' : 'Flange adapter exported as STEP.')
-      }
+      if (await saveStep(document, stepFileName(activePart.name))) setNotice(activePart.name + ' exported as STEP.')
     } catch (failure) {
       setNotice(failure?.message ?? String(failure))
     } finally {
@@ -617,7 +826,8 @@ export default function App() {
   async function applyProject(source) {
     const snapshot = decodeProject(source, { modes: modes.map(({ id }) => id), parts: Object.keys(parts), joints })
     await traced.restore(snapshot.traced)
-    setCadSource(snapshot.cadSource)
+    commitLibrary(snapshot.library)
+    setThumbs({})
     featuresRef.current = snapshot.features
     setFeatures(snapshot.features)
     setToolMount(snapshot.pickTool.mounted)
@@ -686,6 +896,7 @@ export default function App() {
         grid, wireframe, snap, section, showAxes, explosion,
         service: { joint: serviceJoint, part: servicePart, hidden: serviceHidden, separation },
         cadSource, trace: traced.serialize(), features, pickTool: { mounted: toolMount, retarget },
+        library: encodeLibrary(libraryRef.current, (kind, data) => kind === 'trace' ? { ...data.trace, images: data.images } : data),
         ...viewport.current.captureScene(),
       })
       if (outcome) setNotice('Project saved.')
@@ -1025,19 +1236,19 @@ export default function App() {
     if (!api || workspace !== 'pick') return
     let current = true
     setClearance((previous) => ({ ...previous, checking: true }))
+    const mountedPart = findPart(library, library.mounted)
     async function mountAndCheck() {
-      const tracing = cadSource === 'trace'
-      const mesh = !toolMount ? null : tracing ? (traceSpec ? await runCad('mesh', traceSpec, 'trace') : null)
-        : cadSource === 'feature' ? await buildFeatures(features) : adapterMesh ?? await runCad('mesh', dimensions)
+      const built = toolMount ? await partMesh(mountedPart.id) : null
+      const mesh = built?.mesh ?? null
       if (!current) return
-      const height = api.setToolPart(mesh, { turn: tracing && traceSpec?.mode === 'revolve' })
+      const height = api.setToolPart(mesh, { turn: Boolean(built?.turn) })
       const solved = retarget && height > 0 ? api.retargetProgram(pickProgram) : { keys: pickProgram, largestChange: 0, unreached: 0 }
       const collisions = api.checkClearance((at) => sampleProgram(solved.keys, at), solved.keys.at(-1).frame)
       setPickKeys(solved.keys)
       api.setPose(sampleProgram(solved.keys, frameRef.current).map((angle, index) => overridesRef.current[index] ?? angle), frameRef.current)
       setToolValues(api.toolReadout())
       setClearance({
-        checking: false, height, collisions, missing: toolMount && !mesh, part: tracing ? 'traced part' : cadSource === 'feature' ? 'feature part' : 'flange adapter',
+        checking: false, height, collisions, missing: toolMount && !mesh, part: mountedPart.name,
         retargeted: solved.keys !== pickProgram, largestChange: solved.largestChange, unreached: solved.unreached,
       })
     }
@@ -1048,7 +1259,7 @@ export default function App() {
       setClearance({ checking: false, error: failure?.message ?? String(failure) })
     })
     return () => { current = false }
-  }, [ready, workspace, toolMount, retarget, cadSource, traceSpec, adapterMesh, dimensions, features])
+  }, [ready, workspace, toolMount, retarget, library, traceSpec, adapterMesh, dimensions, features])
   useEffect(() => {
     viewport.current?.configureService(serviceJoint, separation, serviceHidden, servicePart)
   }, [ready, workspace, serviceJoint, separation, serviceHidden, servicePart])
@@ -1071,8 +1282,10 @@ export default function App() {
       return
     }
     viewport.current?.refitAdapter()
+    const shownId = library.active
     if (cadSource === 'adapter' && (previewMesh || adapterMesh)) {
       viewport.current?.setAdapter(previewMesh ?? adapterMesh, cadSource)
+      if (!previewMesh && thumbs[shownId]?.key !== dimensions) rememberThumb(shownId, dimensions, adapterMesh)
       setCadMeshBuilding(false)
       return
     }
@@ -1083,11 +1296,13 @@ export default function App() {
       setCadMeshBuilding(false)
       return
     }
+    const built = tracing ? traceSpec : cadSource === 'feature' ? features : dimensions
     const build = tracing ? runCad('mesh', traceSpec, 'trace') : cadSource === 'feature' ? buildFeatures(features) : runCad('mesh', dimensions)
     if (cadSource === 'feature') setFeatureShown(null)
     build.then((mesh) => {
       if (!current) return
       viewport.current?.setAdapter(mesh, cadSource)
+      if (thumbs[shownId]?.key !== built) rememberThumb(shownId, built, mesh)
       if (cadSource === 'feature') setFeatureShown(mesh)
     }).catch((failure) => {
       if (!current) return
@@ -1097,7 +1312,27 @@ export default function App() {
       if (current) setCadMeshBuilding(false)
     })
     return () => { current = false }
-  }, [ready, workspace, dimensions, adapterMesh, previewMesh, previewFeatureMesh, cadSource, traceSpec, features])
+  }, [ready, workspace, dimensions, adapterMesh, previewMesh, previewFeatureMesh, library.active, cadSource, traceSpec, features])
+  // Pictures for the parts not drawn yet, one at a time while the Workspace list is open.
+  const partsShown = partsPanel && !focused
+  useEffect(() => {
+    if (!ready || !partsShown || cadMeshBuilding || adapterBuilding) return
+    const missing = library.parts.find((part) => {
+      const key = thumbKey(part)
+      return key && thumbs[part.id]?.key !== key && !thumbFailed.current.has(key)
+    })
+    if (!missing) return
+    let current = true
+    const key = thumbKey(missing)
+    const timer = setTimeout(() => {
+      partMesh(missing.id).then((built) => {
+        if (!current) return
+        if (built?.mesh) rememberThumb(missing.id, key, built.mesh)
+        else thumbFailed.current.add(key)
+      }).catch(() => { if (current) thumbFailed.current.add(key) })
+    }, 250)
+    return () => { current = false; clearTimeout(timer) }
+  }, [ready, partsShown, cadMeshBuilding, adapterBuilding, library, thumbs, traceSpec, dimensions, features])
 
   useEffect(() => {
     if (!playing) return
@@ -1205,7 +1440,7 @@ export default function App() {
           <div className="header-divider" />
           <div className="document-title">
             <span className="document-type">{isCad ? 'PART DESIGN' : 'ROBOT WORKCELL'}</span>
-            <h1>{isCad ? (cadSource === 'trace' ? 'Traced Part Workbench' : cadSource === 'feature' ? 'Feature Part Workbench' : 'Flange Adapter Workbench') : 'UR10e Collaborative Robot'}</h1>
+            <h1>{isCad ? activePart.name : 'UR10e Collaborative Robot'}</h1>
           </div>
           <div className="header-actions">
             <input ref={fileInput} type="file" hidden accept=".assemblylab,application/json" onChange={(event) => {
@@ -1243,11 +1478,21 @@ export default function App() {
             </Button>}
             {hasTimeline && <IconButton label={timeline && !focused ? 'Hide timeline' : 'Show timeline'} aria-pressed={timeline && !focused}
               onClick={() => { setTimeline(focused ? true : !timeline); setFocused(false) }}><PanelBottom size={17} /></IconButton>}
+            <IconButton label={partsShown ? 'Hide workspace' : 'Show workspace'} aria-pressed={partsShown}
+              onClick={() => { setPartsPanel(!partsShown); setFocused(false) }}><PanelLeft size={17} /></IconButton>
             <IconButton label={inspectorVisible ? 'Hide inspector' : 'Show inspector'} aria-pressed={inspectorVisible}
               onClick={() => { setDock(!inspectorVisible); setFocused(false) }}><PanelRight size={17} /></IconButton>
           </div>
         </div>
-        <div className={`workbench ${inspectorVisible ? 'has-sidebar' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px` }}>
+        <div className={`workbench ${inspectorVisible ? 'has-sidebar' : ''} ${partsShown ? 'has-parts' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px` }}>
+          {partsShown && <WorkspacePanel library={library} cad={isCad} locked={!ready || Boolean(preview) || adapterBuilding}
+            thumbs={Object.fromEntries(Object.entries(thumbs).map(([id, thumb]) => [id, thumb.url]))}
+            onOpen={(id) => partAction(() => openPartById(id))}
+            onCreate={(kind) => partAction(() => createPart(kind))}
+            onDuplicate={(id) => partAction(() => createPart(null, { copyOf: id }))}
+            onRename={(id, name) => partAction(() => renamePartById(id, name))}
+            onDelete={(id) => partAction(() => deletePartById(id))}
+            onMount={(id) => partAction(() => mountPartById(id))} />}
           <div className="workbench-main">
             <section className={`viewport panel ${workspace === 'cad' ? 'cad-viewport' : ''}`} aria-label="3D viewport">
               <div className="viewport-header">
@@ -1330,10 +1575,6 @@ export default function App() {
           />}
           <aside className="sidebar" aria-label="Workbench inspector" hidden={!inspectorVisible}>
             {showViewportPanel && <ViewPanel measure={measure} result={measurement} clearMeasurement={() => viewport.current?.clearMeasurement()} section={section} setSection={setSection} />}
-            {workspace === 'cad' && <div className="cad-source section-axes" aria-label="Part source">
-              {[['adapter', 'Flange adapter'], ['feature', 'Part steps'], ['trace', 'Trace image']].map(([id, label]) =>
-                <Button key={id} size="sm" variant="outline" aria-pressed={cadSource === id} onClick={() => setCadSource(id)}>{label}</Button>)}
-            </div>}
             {workspace === 'cad' && cadSource === 'adapter' && <CadPanel dimensions={preview?.plan.adapter?.after ?? dimensions} onApply={applyDimensions} onExport={exportAdapter}
               building={cadBuilding || !ready} locked={Boolean(preview)} exporting={stepExporting} error={cadError} />}
             {workspace === 'cad' && cadSource === 'feature' && <FeaturePanel spec={preview?.plan.features?.after ?? features} onChange={changeFeatures} stats={featureStats} sketch={featureSketch} onExport={exportAdapter}
@@ -1348,7 +1589,7 @@ export default function App() {
               onTarget={workspace === 'teach' && ready && !preview ? moveTcp : null} />}
             {workspace === 'teach' && <TeachPanels pose={shownPose} setJoint={setJoint} frame={frame} ready={ready && !preview} onJog={jogTcp} tcpControl={tcpControl} setTcpControl={setTcpControl} keys={shownTaught} onSeek={(at) => { setPlaying(false); seek(at) }} onSave={savePose} onDelete={deletePose} clearance={teachClearance?.keys === shownTaught ? teachClearance : null} timing={teachTiming} onMotion={(at, motion) => setMotion(at, motion)} segments={workspace === 'teach' ? linearMotion(shownTaught)?.segments ?? [] : []} />}
             {workspace === 'pick' && <PickPanel frame={frame} seek={(at) => { setPlaying(false); seek(at) }}
-              mount={toolMount} onMount={setToolMount} retarget={retarget} onRetarget={setRetarget} clearance={clearance} />}
+              mount={toolMount} onMount={setToolMount} retarget={retarget} onRetarget={setRetarget} clearance={clearance} partName={findPart(library, library.mounted).name} />}
             {workspace === 'service' && <ServicePanels joint={serviceJoint} setJoint={setServiceJoint} separation={separation} setSeparation={setSeparation}
               selected={servicePart} changeSelected={setServicePart} hidden={serviceHidden} toggleHidden={(id) => toggle(setServiceHidden, id)} />}
             {workspace === 'inspect' && <>

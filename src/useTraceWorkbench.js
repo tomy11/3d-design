@@ -12,9 +12,13 @@ const newImageId = () => 'img-' + Date.now().toString(36) + Math.random().toStri
 // State of the Trace image workbench: the traced views, their images, the last built spec and
 // the optional reference mesh. Edits go through recordChange so they can be undone.
 export function useTraceWorkbench({ viewport, recordChange, setNotice }) {
-  const [trace, setTrace] = useState(emptyTrace)
+  const [trace, setTraceState] = useState(emptyTrace)
+  // Kept in step with every change, so switching parts right after an edit stores that edit.
+  const traceRef = useRef(trace)
+  traceRef.current = trace
   const [traceSpec, setTraceSpec] = useState(null)
   const images = useRef({})
+  const [, setImagesLoaded] = useState(0)
   // Reference mesh: the loaded file, its 90° turns, and the size shown in millimetres.
   const meshBase = useRef(null)
   const meshTurn = useRef(new Matrix4())
@@ -22,6 +26,11 @@ export function useTraceWorkbench({ viewport, recordChange, setNotice }) {
   const [mesh, setMesh] = useState(null)
   const traceResult = useMemo(() => traceToSpec(trace), [trace])
   const traceUpToDate = Boolean(traceSpec && traceResult.spec) && JSON.stringify(traceSpec) === JSON.stringify(traceResult.spec)
+
+  function setTrace(next) {
+    traceRef.current = next
+    setTraceState(next)
+  }
 
   // before is passed when a drag already changed the state live and only needs recording.
   function changeTrace(next, label, before = trace) {
@@ -118,21 +127,27 @@ export function useTraceWorkbench({ viewport, recordChange, setNotice }) {
     changeTrace(withView(trace, name, () => ({ ...view, scale })), 'straightened photo')
   }
 
-  // Loads the traced part saved in a project (or clears it), and rebuilds its solid.
+  // Loads a traced part, { trace, images } as a project stores it (or clears it with null), and
+  // rebuilds its solid. The outline is there at once, so an Undo straight after builds on it; the
+  // images decode after. Images already loaded stay, as earlier Undo steps may still show them.
   async function restore(traced) {
-    const loaded = {}
-    if (traced) {
-      for (const [id, { name, url }] of Object.entries(traced.images)) loaded[id] = await imageFromDataUrl(url, name)
-    }
-    images.current = loaded
     const next = traced?.trace ?? emptyTrace
     setTrace(next)
     setTraceSpec(traceToSpec(next).spec ?? null)
+    const missing = Object.entries(traced?.images ?? {}).filter(([id]) => !images.current[id])
+    if (!missing.length) return
+    for (const [id, { name, url }] of missing) images.current[id] = await imageFromDataUrl(url, name)
+    setImagesLoaded((count) => count + 1)
+  }
+
+  // The part as a project stores it, with only the images it uses.
+  function snapshot() {
+    return { trace: traceRef.current, images: serializeTrace(traceRef.current, images.current).images }
   }
 
   return {
-    trace, setTrace, traceSpec, traceResult, traceUpToDate, mesh, changeTrace, restore,
-    serialize: () => serializeTrace(trace, images.current),
+    trace, setTrace, traceSpec, traceResult, traceUpToDate, mesh, changeTrace, restore, snapshot,
+    serialize: () => serializeTrace(traceRef.current, images.current),
     build: () => setTraceSpec(traceResult.spec),
     panelProps: {
       trace, images: images.current, result: traceResult, onChange: changeTrace, onLive: setTrace, onImport: importImage,

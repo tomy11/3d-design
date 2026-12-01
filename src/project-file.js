@@ -2,6 +2,7 @@ import { validateAdapter, adapterFields } from './adapter-spec.js'
 import { driveIds } from './drive.js'
 import { decodeTrace } from './trace-state.js'
 import { featureDefaults, validateFeatures } from './feature-spec.js'
+import { decodeLibrary, legacyIds } from './part-library.js'
 
 export const PROJECT_EXTENSION = 'assemblylab'
 export const desktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -104,5 +105,25 @@ export function decodeProject(source, { modes, parts, joints }) {
   const pickTool = document.pickTool ?? { mounted: false, retarget: false }
   clause([pickTool.mounted, pickTool.retarget].every((value) => typeof value === 'boolean'), 'Invalid tool mounting.')
   const traced = document.trace === undefined ? null : decodeTrace(document.trace)
-  return { ...document, teachLength, traced, features: document.features === undefined ? featureDefaults : { steps: document.features.steps, ...(document.features.material ? { material: document.features.material } : {}) }, pickTool: { mounted: pickTool.mounted, retarget: pickTool.retarget }, cadSource: document.cadSource ?? 'adapter', adapter: Object.fromEntries(adapterFields.map(({ id: key }) => [key, adapter[key]])) }
+  const cadSource = document.cadSource ?? 'adapter'
+  // The part list came after that; older projects have one part of each kind.
+  const library = document.library === undefined
+    ? { ...decodeLibrary(undefined), active: legacyIds[cadSource], mounted: legacyIds[cadSource] }
+    : decodeLibrary(document.library, decodePart)
+  return { ...document, teachLength, traced, library, features: document.features === undefined ? featureDefaults : { steps: document.features.steps, ...(document.features.material ? { material: document.features.material } : {}) }, pickTool: { mounted: pickTool.mounted, retarget: pickTool.retarget }, cadSource, adapter: Object.fromEntries(adapterFields.map(({ id: key }) => [key, adapter[key]])) }
+}
+
+// One part's data in a project's part list, checked and in the form the workbench keeps it.
+function decodePart(kind, data) {
+  if (kind === 'adapter') {
+    const problem = validateAdapter(data)
+    if (problem) throw new Error(problem)
+    return Object.fromEntries(adapterFields.map(({ id }) => [id, data[id]]))
+  }
+  if (kind === 'feature') {
+    const problem = validateFeatures(data)
+    if (problem) throw new Error(problem.message)
+    return { steps: data.steps, ...(data.material ? { material: data.material } : {}) }
+  }
+  return decodeTrace(data)
 }

@@ -81,13 +81,22 @@ async fn save_step(app: AppHandle, document: String, name: Option<String>) -> Re
         &app,
         "STEP solid",
         "step",
-        // Only known default names are accepted from the page.
-        match name.as_deref() {
-            Some("traced-part.step") => "traced-part.step",
-            _ => "flange-adapter.step",
-        },
+        // The page suggests a name from the part's; only plain names are taken.
+        &step_name(name.as_deref()),
         document.as_bytes(),
     )
+}
+
+// A STEP file name from the page: letters (Thai included), digits, spaces, - and _, then .step.
+fn step_name(name: Option<&str>) -> String {
+    name.and_then(|name| name.strip_suffix(".step"))
+        .filter(|stem| {
+            let count = stem.chars().count();
+            (1..=60).contains(&count)
+                && !stem.starts_with([' ', '.'])
+                && stem.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '\u{0E00}'..='\u{0E7F}'))
+        })
+        .map_or_else(|| "part.step".to_string(), |stem| format!("{stem}.step"))
 }
 
 fn save_with_dialog(
@@ -265,5 +274,14 @@ mod tests {
         assert_eq!(super::stamp_of(0), "19700101T000000Z");
         assert_eq!(super::stamp_of(951_782_400), "20000229T000000Z");
         assert_eq!(super::stamp_of(1_796_045_701), "20261130T133501Z");
+    }
+
+    #[test]
+    fn step_names_keep_plain_part_names() {
+        assert_eq!(super::step_name(Some("Thick plate 25.step")), "Thick plate 25.step");
+        assert_eq!(super::step_name(Some("แผ่นยึด_2.step")), "แผ่นยึด_2.step");
+        assert_eq!(super::step_name(Some("../etc/passwd.step")), "part.step");
+        assert_eq!(super::step_name(Some("plate.stl")), "part.step");
+        assert_eq!(super::step_name(None), "part.step");
     }
 }

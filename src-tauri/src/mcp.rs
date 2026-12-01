@@ -242,14 +242,14 @@ async fn call_bridge(call: BridgeCall) -> BridgeReply {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct BodyArgs {
-    #[schemars(description = "Body ID: flange-adapter (the default), traced-part or feature-part.")]
+    #[schemars(description = "Part ID from list_parts. Defaults to flange-adapter. The ids flange-adapter, feature-part and traced-part also find the open part of their kind.")]
     id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct EditArgs {
-    #[schemars(description = "Body ID returned by get_body.")]
+    #[schemars(description = "Adapter part ID returned by get_body. The part must be open (see open_part).")]
     id: String,
     #[schemars(description = "Project session ID returned by get_body.")]
     project_id: String,
@@ -366,6 +366,57 @@ struct ProgramLengthArgs {
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct PartIdArgs {
+    #[schemars(description = "Project session ID returned by list_parts.")]
+    project_id: String,
+    #[schemars(description = "Current project revision returned by list_parts.")]
+    expected_revision: u64,
+    #[schemars(description = "Part ID from list_parts.")]
+    id: String,
+    #[schemars(description = REQUEST_ID)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CreatePartArgs {
+    #[schemars(description = "Project session ID returned by list_parts.")]
+    project_id: String,
+    #[schemars(description = "Current project revision returned by list_parts.")]
+    expected_revision: u64,
+    #[schemars(description = "adapter (a parametric flange adapter), feature (a part built from steps, starting as one box) or trace (a part traced from images, starting empty). Leave out when copying.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[schemars(description = "Name, 1 to 60 characters. Defaults to a free name such as \"Feature part 2\".")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[schemars(description = "Part ID to copy: the new part starts as that part is now, with its kind.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    copy_of: Option<String>,
+    #[schemars(description = REQUEST_ID)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RenamePartArgs {
+    #[schemars(description = "Project session ID returned by list_parts.")]
+    project_id: String,
+    #[schemars(description = "Current project revision returned by list_parts.")]
+    expected_revision: u64,
+    #[schemars(description = "Part ID from list_parts.")]
+    id: String,
+    #[schemars(description = "New name, 1 to 60 characters.")]
+    name: String,
+    #[schemars(description = REQUEST_ID)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct HistoryArgs {
     #[schemars(description = "Project session ID returned by get_robot_pose or get_scene.")]
     project_id: String,
@@ -383,7 +434,7 @@ struct StepArgs {
     project_id: String,
     #[schemars(description = "Current project revision returned by get_robot_pose or get_body with id traced-part.")]
     expected_revision: u64,
-    #[schemars(description = "flange-adapter, traced-part or feature-part. Defaults to the part shown in CAD mode.")]
+    #[schemars(description = "Part ID from list_parts. Defaults to the part shown in CAD mode.")]
     #[serde(skip_serializing_if = "Option::is_none")]
     body: Option<String>,
     #[schemars(description = REQUEST_ID)]
@@ -546,7 +597,7 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Read a part in the open Assembly Lab workbench. flange-adapter returns its committed dimensions and adapter revision; traced-part returns the traced view sizes, solid type, any problem, whether its solid is built, and the project revision; feature-part returns its ordered steps, its size, volume, area and mass (building it first if needed, or a problem if it fails), and the project revision.",
+        description = "Read a part in the open Assembly Lab workbench by its id from list_parts. Every body has its id, name, kind and open. A part that is not open returns its stored dimensions, steps or trace sizes; call open_part to edit it. For open parts: an adapter returns its committed dimensions and adapter revision; a traced part returns the traced view sizes, solid type, any problem, whether its solid is built, and the project revision; a step-built part returns its ordered steps, its size, volume, area and mass (building it first if needed, or a problem if it fails), and the project revision.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_body(&self, Parameters(args): Parameters<BodyArgs>) -> CallToolResult {
@@ -617,7 +668,7 @@ impl AssemblyLab {
         call_tool("redo", json!(args)).await
     }
     #[tool(
-        description = "Build the traced part's solid from the outline traced in the open project, and show it in CAD mode. Read get_body with id traced-part first to see its sizes and any problem. Returns the built size in millimetres.",
+        description = "Build the open traced part's solid from its outline, and show it in CAD mode. Read get_body with id traced-part first to see its sizes and any problem. Returns the built size in millimetres.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     async fn build_trace_solid(&self, Parameters(args): Parameters<HistoryArgs>) -> CallToolResult {
@@ -625,7 +676,7 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Replace the feature part's ordered steps (box, cylinder, extrude, hole, edge finish, pattern and mirror, each body with a Boolean op) and show it in CAD mode. Read get_body with id feature-part first and send the whole list back with your edits; the part rebuilds from the first step. The steps are checked and built before anything changes. Returns the steps, the built size in mm and the part's volume, surface area and mass. One Undo step.",
+        description = "Replace the open step-built part's ordered steps (box, cylinder, extrude, hole, edge finish, pattern and mirror, each body with a Boolean op) and show it in CAD mode. Read get_body for it first and send the whole list back with your edits; the part rebuilds from the first step. The steps are checked and built before anything changes. Returns the steps, the built size in mm and the part's volume, surface area and mass. One Undo step.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     async fn set_part_steps(&self, Parameters(args): Parameters<PartStepsArgs>) -> CallToolResult {
@@ -633,7 +684,55 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Export a part as a STEP solid into ~/Documents/Assembly Lab Exports, named with the time and revision. Returns the file path, its size and the number of solids. A traced part must be built and up to date first.",
+        description = "List the parts in the open project: each part's id, name and kind (adapter, feature or trace), and whether it is open (in its editor, so get_body reports it in full and the edits for its kind change it), active (shown in CAD mode) or mounted on the tool flange in Pick & Place. Returns the project revision for the part edits.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_parts(&self) -> CallToolResult {
+        call_tool("list_parts", json!({})).await
+    }
+
+    #[tool(
+        description = "Open a part in CAD mode. set_adapter_dimensions, set_part_steps and build_trace_solid change the open part of their kind, so open a part before editing it. Opening a part that was not open is one Undo step. Returns the part and the part list.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    async fn open_part(&self, Parameters(args): Parameters<PartIdArgs>) -> CallToolResult {
+        call_tool("open_part", json!(args)).await
+    }
+
+    #[tool(
+        description = "Add a part to the project and open it in CAD mode: a new part of a kind, or a copy of an existing part. One Undo step. Returns the new part and the part list.",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
+    )]
+    async fn create_part(&self, Parameters(args): Parameters<CreatePartArgs>) -> CallToolResult {
+        call_tool("create_part", json!(args)).await
+    }
+
+    #[tool(
+        description = "Rename a part. One Undo step.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    async fn rename_part(&self, Parameters(args): Parameters<RenamePartArgs>) -> CallToolResult {
+        call_tool("rename_part", json!(args)).await
+    }
+
+    #[tool(
+        description = "Delete a part from the project. The last part cannot be deleted. If it was open, active or mounted, a neighbouring part takes over. One Undo step, so undo brings it back.",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
+    async fn delete_part(&self, Parameters(args): Parameters<PartIdArgs>) -> CallToolResult {
+        call_tool("delete_part", json!(args)).await
+    }
+
+    #[tool(
+        description = "Choose the part mounted on the tool flange between flange and gripper in Pick & Place. Its clearance is checked when mounting is switched on there. One Undo step.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    async fn mount_part(&self, Parameters(args): Parameters<PartIdArgs>) -> CallToolResult {
+        call_tool("mount_part", json!(args)).await
+    }
+
+    #[tool(
+        description = "Export a part as a STEP solid into ~/Documents/Assembly Lab Exports, named with the time and revision. Returns the file path, its size and the number of solids. Any part can be exported, open or not; an open traced part must be built and up to date first.",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
     )]
     async fn export_step(&self, Parameters(args): Parameters<StepArgs>) -> CallToolResult {
@@ -694,7 +793,7 @@ async fn call_tool(name: &str, arguments: Value) -> CallToolResult {
 
 #[tool_handler(
     name = "assembly-lab",
-    instructions = "Open the Assembly Lab desktop workbench before calling these tools. Read before editing: get_body for the adapter, get_robot_pose for joints, poses, undo and redo. Pass the project_id and revision you read, and read again after REVISION_CONFLICT. Give each edit a new request_id so a retry after a timeout cannot apply it twice. To let the user check a batch first, call preview_changes, then apply_changes with its preview_id."
+    instructions = "Open the Assembly Lab desktop workbench before calling these tools. Read before editing: list_parts for the parts, get_body for a part, get_robot_pose for joints, poses, undo and redo. Pass the project_id and revision you read, and read again after REVISION_CONFLICT. Give each edit a new request_id so a retry after a timeout cannot apply it twice. To let the user check a batch first, call preview_changes, then apply_changes with its preview_id."
 )]
 impl ServerHandler for AssemblyLab {}
 

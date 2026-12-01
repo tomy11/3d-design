@@ -10,7 +10,7 @@ function newProjectId() {
 // Exports count too: they write files, and should be of the revision the client read. So do
 // previews: they take over the viewport, and are tied to the project they were made from.
 const edits = new Set(['set_adapter_dimensions', 'set_joint_angles', 'save_pose', 'set_keyframe_motion', 'set_program_length', 'undo', 'redo', 'build_trace_solid', 'set_part_steps', 'export_step', 'export_glb',
-  'preview_changes', 'apply_changes'])
+  'preview_changes', 'apply_changes', 'open_part', 'create_part', 'rename_part', 'delete_part', 'mount_part'])
 
 // tools maps each MCP tool name to a function of its arguments. It is read at call time, so it
 // always sees the workbench's latest state. revision() is the project revision for conflicts.

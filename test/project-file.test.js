@@ -116,3 +116,29 @@ test('decodeProject keeps tool mounting, and older projects have none', () => {
   assert.deepEqual(decodeProject(JSON.stringify(project({ pickTool: mounted })), context).pickTool, mounted)
   assert.throws(() => decodeProject(JSON.stringify(project({ pickTool: { mounted: 1, retarget: false } })), context), /tool mounting/)
 })
+
+test('decodeProject reads the part list, and older projects get one part of each kind', () => {
+  const older = decodeProject(JSON.stringify(project({ cadSource: 'feature' })), context)
+  assert.deepEqual(older.library.parts.map((part) => part.id), ['flange-adapter', 'feature-part', 'traced-part'])
+  assert.equal(older.library.active, 'feature-part')
+  const library = {
+    parts: [
+      { id: 'flange-adapter', name: 'Plate', kind: 'adapter', data: null },
+      { id: 'part-1', name: 'Thick plate', kind: 'adapter', data: { ...adapterDefaults, thickness: 20, extra: 1 } },
+      { id: 'part-2', name: 'Finger', kind: 'trace', data: tracedPart() },
+      { id: 'part-3', name: 'Bracket', kind: 'feature', data: featureDefaults },
+    ],
+    current: { adapter: 'flange-adapter', feature: 'part-3', trace: 'part-2' }, active: 'flange-adapter', mounted: 'part-1',
+  }
+  // The current trace and feature parts are stored outside the list.
+  const parts = library.parts.map((part) => part.kind === 'adapter' ? part : { ...part, data: null })
+  const decoded = decodeProject(JSON.stringify(project({ library: { ...library, parts } })), context)
+  assert.equal(decoded.library.mounted, 'part-1')
+  const kept = { ...library, parts: [library.parts[0], { ...library.parts[1], current: false }] }
+  const thick = decodeProject(JSON.stringify(project({ library: { ...kept, parts: [...kept.parts.map(({ current: _c, ...part }) => part), ...parts.slice(2)] } })), context)
+  assert.deepEqual(thick.library.parts[1].data, { ...adapterDefaults, thickness: 20 }, 'unknown fields are dropped')
+  const badPlate = { ...library, current: { ...library.current, trace: null }, parts: [library.parts[0], { ...library.parts[1], data: { ...adapterDefaults, thickness: -1 } }, parts[3]] }
+  assert.throws(() => decodeProject(JSON.stringify(project({ library: { ...badPlate, parts: badPlate.parts.filter((part) => part.kind !== 'trace') } })), context), /Thick plate/)
+  const stored = { ...library, current: { ...library.current, feature: 'part-3', trace: null }, parts: [library.parts[0], library.parts[1], parts[3]] }
+  assert.equal(decodeProject(JSON.stringify(project({ library: stored })), context).library.current.trace, null)
+})

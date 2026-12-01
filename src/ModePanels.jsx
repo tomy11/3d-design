@@ -251,7 +251,7 @@ function ClearanceReport({ frame, seek, clearance, against = 'the trays, floor o
   )
 }
 
-export function PickPanel({ frame, seek, mount, onMount, retarget, onRetarget, clearance }) {
+export function PickPanel({ frame, seek, mount, onMount, retarget, onRetarget, clearance, partName }) {
   const active = phases.findLastIndex((phase) => frame >= phase.frame)
   return (
     <section className="panel mode-panel">
@@ -264,10 +264,10 @@ export function PickPanel({ frame, seek, mount, onMount, retarget, onRetarget, c
         </ol>
         <div className="tool-mount">
           <h4>Tool flange</h4>
-          <label className="trace-check"><input type="checkbox" checked={mount} onChange={(event) => onMount(event.target.checked)} /> Mount the CAD part between flange and gripper</label>
-          {mount && clearance?.missing && <p className="mode-copy">Build the traced part in CAD mode first.</p>}
+          <label className="trace-check"><input type="checkbox" checked={mount} onChange={(event) => onMount(event.target.checked)} /> Mount {partName} between flange and gripper</label>
+          {mount && clearance?.missing && <p className="mode-copy">Trace an outline for {partName} in CAD mode first.</p>}
           {mount && clearance?.height > 0 && <>
-            <p className="mode-copy">The {clearance.part} adds {clearance.height.toFixed(1)} mm, so the gripper and TCP sit that much further out.
+            <p className="mode-copy">{clearance.part} adds {clearance.height.toFixed(1)} mm, so the gripper and TCP sit that much further out.
               {retarget ? '' : ' The taught joint angles are unchanged.'}</p>
             <label className="trace-check"><input type="checkbox" checked={retarget} onChange={(event) => onRetarget(event.target.checked)} /> Re-solve joints so the TCP still reaches the taught points</label>
             {clearance.retargeted && <p className="mode-copy">{clearance.unreached
