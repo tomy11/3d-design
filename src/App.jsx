@@ -1,10 +1,10 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
-  Box, Boxes, CircleHelp, Download, Focus, Maximize2, Minimize2, PanelLeft, PanelRight, PanelBottom, FolderOpen, Magnet, Redo2, Ruler, Save, Scissors, Undo2, Grid2X2, Layers3, Expand, Maximize, MousePointer2, Move, Pause, Play, RotateCcw, RotateCw, ScanLine, SlidersHorizontal, Wrench, X,
+  Box, Boxes, CircleHelp, Download, FilePlus2, Focus, Maximize2, Minimize2, PanelLeft, PanelRight, PanelBottom, FolderOpen, Magnet, Redo2, Ruler, Save, Scissors, Undo2, Grid2X2, Layers3, Expand, Maximize, MousePointer2, Move, Pause, Play, RotateCcw, RotateCw, ScanLine, SlidersHorizontal, Wrench, X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { hierarchy, joints, keyframes, licenseUrl, meshCount, sourceUrl } from './robot'
-import { fps, persistTaughtProgram, persistTeachLength, pickProgram, readTaughtProgram, readTeachLength, sampleProgram } from './program'
+import { fps, persistTaughtProgram, persistTeachLength, pickProgram, readTaughtProgram, readTeachLength, sampleProgram, teachEnd } from './program'
 import { PickPanel, ServiceFooter, ServicePanels, TeachPanels, ToolFrame } from './ModePanels'
 import { gripperLicense, gripperSource } from './pick-cell'
 import { CadPanel, ViewPanel } from './CadPanel'
@@ -22,7 +22,8 @@ import { createLibraryCommands } from './library-commands'
 import { CommandError } from './robot-commands'
 import { defaultMaterial, describeStep, materials } from './feature-spec'
 import { runCad } from './adapter-client'
-import { decodeProject, desktop, openNativeProject, readBrowserProject, saveDocument, saveGlb, saveProject, saveScript, saveStep, writeExport } from './project-file'
+import { decodeProject, desktop, encodeProject, openNativeProject, readBrowserProject, saveDocument, saveGlb, saveProject, saveScript, saveStep, writeExport } from './project-file'
+import { createAutosave, openCopies } from './autosave'
 import { taughtUrscript } from './urscript'
 import { createViewport } from './viewport'
 import { WorkspacePanel } from './WorkspacePanel'
@@ -79,6 +80,11 @@ export default function App() {
   const editRevision = useRef(0)
   const [, setHistoryVersion] = useState(0)
   const [projectBusy, setProjectBusy] = useState(false)
+  // The copy of the project kept in this browser (see autosave.js): 'loading' until the last one has been
+  // looked for, then 'on', 'saved' or 'failed'. The desktop app has files only, so it stays 'off'.
+  const [autosaveState, setAutosaveState] = useState(desktop ? 'off' : 'loading')
+  const autosave = useRef(null)
+  const keepProject = useRef(() => {})
   const [sceneRestore, setSceneRestore] = useState(null)
   const [adapterCommands] = useState(() => createAdapterCommands({
     runCad,
@@ -1040,7 +1046,7 @@ export default function App() {
     }
   }
 
-  async function applyProject(source) {
+  async function applyProject(source, message = 'Project opened.') {
     const snapshot = decodeProject(source, { modes: modes.map(({ id }) => id), parts: Object.keys(parts), joints })
     await traced.restore(snapshot.traced)
     commitLibrary(snapshot.library)
@@ -1084,7 +1090,7 @@ export default function App() {
     history.current = { undo: [], redo: [] }
     editRevision.current = 0
     setSceneRestore({ transforms: snapshot.transforms, camera: snapshot.camera })
-    setNotice('Project opened.')
+    setNotice(message)
   }
 
   async function openProject(file) {
@@ -1104,18 +1110,94 @@ export default function App() {
     }
   }
 
+  // The open project as the text of its file.
+  function projectText() {
+    return encodeProject({
+      workspace, frame, pose, taught, teachLength, adapter: adapterCommands.get_body().dimensions, selected, hidden, isolated, expanded,
+      grid, wireframe, snap, section, showAxes, explosion,
+      service: { joint: serviceJoint, part: servicePart, hidden: serviceHidden, separation },
+      cadSource, trace: traced.serialize(), features, pickTool: { mounted: toolMount, retarget },
+      library: encodeLibrary(libraryRef.current, (kind, data) => kind === 'trace' ? { ...data.trace, images: data.images } : data),
+      ...viewport.current.captureScene(),
+    })
+  }
+
+  // Keeps the project in this browser. A preview is not part of the project, so it waits for that to end.
+  keepProject.current = async () => {
+    if (!autosave.current || !viewport.current || autosaveState === 'loading' || projectBusy || playing || preview || adapterBuilding) return
+    try {
+      if (await autosave.current.save(projectText())) setAutosaveState('saved')
+    } catch (failure) {
+      console.error(failure)
+      if (autosaveState !== 'failed') setNotice('This browser could not keep a copy of the project. Use Save project to keep your work.')
+      setAutosaveState('failed')
+    }
+  }
+
+  // Opens the project this browser kept, once the viewport can show it.
+  useEffect(() => {
+    if (!ready || desktop || autosave.current) return
+    async function restore() {
+      setProjectBusy(true)
+      try {
+        autosave.current = createAutosave(await openCopies(), sessionStorage)
+        const source = await autosave.current.restore()
+        if (source !== null) await applyProject(source, 'Your last work is open again.')
+        setAutosaveState('on')
+      } catch (failure) {
+        console.error(failure)
+        setAutosaveState(autosave.current ? 'on' : 'failed')
+        try { autosave.current?.restart() } catch { /* The copy just goes on under the old name. */ }
+        setNotice('Could not open your last work from this browser. ' + (failure?.message ?? String(failure)))
+      } finally {
+        setProjectBusy(false)
+      }
+    }
+    restore()
+  }, [ready])
+
+  // Any render may have changed the project, so each one starts the wait again; what has not changed is
+  // not written. Moving the camera renders nothing here, so the end of a gesture counts too.
+  const keepTimer = useRef(0)
+  function keepSoon() {
+    clearTimeout(keepTimer.current)
+    keepTimer.current = setTimeout(() => keepProject.current(), 800)
+  }
+  useEffect(() => { if (!desktop) keepSoon() })
+  useEffect(() => {
+    if (desktop) return
+    const leave = () => { if (document.visibilityState === 'hidden') keepProject.current() }
+    window.addEventListener('pointerup', keepSoon)
+    window.addEventListener('wheel', keepSoon, { passive: true })
+    document.addEventListener('visibilitychange', leave)
+    return () => {
+      clearTimeout(keepTimer.current)
+      window.removeEventListener('pointerup', keepSoon)
+      window.removeEventListener('wheel', keepSoon)
+      document.removeEventListener('visibilitychange', leave)
+    }
+  }, [])
+
+  // Starts again from the example parts. The kept copy is emptied first, or the reload would open it.
+  async function newProject() {
+    if (!window.confirm('Start a new project? The open project is closed. Use Save project first to keep it as a file.')) return
+    setProjectBusy(true)
+    try {
+      await autosave.current.save(null)
+      persistTaughtProgram([])
+      persistTeachLength(teachEnd)
+      window.location.reload()
+    } catch (failure) {
+      setProjectBusy(false)
+      setNotice('Could not start a new project. ' + (failure?.message ?? String(failure)))
+    }
+  }
+
   async function writeProject() {
     if (projectBusy || !ready || adapterCommands.getSnapshot().building) return
     setProjectBusy(true)
     try {
-      const outcome = await saveProject({
-        workspace, frame, pose, taught, teachLength, adapter: adapterCommands.get_body().dimensions, selected, hidden, isolated, expanded,
-        grid, wireframe, snap, section, showAxes, explosion,
-        service: { joint: serviceJoint, part: servicePart, hidden: serviceHidden, separation },
-        cadSource, trace: traced.serialize(), features, pickTool: { mounted: toolMount, retarget },
-        library: encodeLibrary(libraryRef.current, (kind, data) => kind === 'trace' ? { ...data.trace, images: data.images } : data),
-        ...viewport.current.captureScene(),
-      })
+      const outcome = await saveProject(projectText())
       if (outcome) setNotice('Project saved.')
     } catch (failure) {
       setNotice('Could not save project. ' + (failure?.message ?? String(failure)))
@@ -1706,6 +1788,7 @@ export default function App() {
               event.target.value = ''
               if (file) openProject(file)
             }} />
+            {!desktop && <IconButton label="New project" disabled={!ready || projectBusy || autosaveState === 'loading' || !autosave.current} onClick={newProject}><FilePlus2 size={17} /></IconButton>}
             <IconButton label="Open project" disabled={!ready || projectBusy} onClick={() => openProject()}><FolderOpen size={17} /></IconButton>
             <IconButton label="Save project" disabled={!ready || projectBusy || adapterBuilding} onClick={writeProject}><Save size={17} /></IconButton>
             <span className="header-divider action-divider" />
@@ -1885,6 +1968,7 @@ export default function App() {
             <span className="status-context">{isCad ? (stepData ? 'Imported STEP' : 'Parametric solid') : workspace === 'service' ? 'Concept drive' : currentPart && workspace === 'inspect' ? currentPart + ' selected' : 'UR10e · 6 axes'}</span>
           </div>
           <div className="status-group">
+            {(autosaveState === 'saved' || autosaveState === 'failed') && <span className="status-platform">{autosaveState === 'saved' ? 'Kept in this browser' : 'Not kept in this browser'}</span>}
             <span className="status-platform">{desktop ? 'Desktop' : 'Web'}</span>
             <span>mm</span>
             <a href={sourceUrl} target="_blank" rel="noreferrer">CAD source</a>

@@ -27,8 +27,10 @@ function download(data, name, type) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export async function saveProject(project) {
-  const document = JSON.stringify({ format: 'assembly-lab', version: 1, ...project }, null, 2)
+// A project as the text of its file.
+export const encodeProject = (project) => JSON.stringify({ format: 'assembly-lab', version: 1, ...project }, null, 2)
+
+export async function saveProject(document) {
   // The limit files are opened with, so what is saved can be opened again.
   if (new Blob([document]).size > maxBytes) throw new Error('This project exceeds 16 MB. Delete imported parts or images to save it.')
   if (desktop) return command('save_project', { document })
