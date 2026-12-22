@@ -69,6 +69,13 @@ export async function saveStep(document, name = 'flange-adapter.step') {
   return true
 }
 
+// A production drawing or hole table, by the ending of its name: .pdf or .csv. Both are text.
+export async function saveDocument(document, name) {
+  if (desktop) return command('save_document', { document, name })
+  download(document, name, name.endsWith('.pdf') ? 'application/pdf' : 'text/csv;charset=utf-8')
+  return true
+}
+
 const vector = (item, length, limit = 1000) => Array.isArray(item) && item.length === length &&
   item.every((value) => Number.isFinite(value) && Math.abs(value) <= limit)
 

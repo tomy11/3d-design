@@ -3,6 +3,7 @@ import initCascade from 'replicad-opencascadejs'
 import cascadeWasm from 'replicad-opencascadejs/wasm?url'
 import { validateAdapter } from './adapter-spec'
 import { unpackStep } from './step-file'
+import { readDrawing } from './drawing-kernel'
 import { readFaces, readStep } from './step-kernel'
 import { clipToAxis, validateTrace } from './trace-spec'
 import { featureLabels, patternCopies, validateFeatures } from './feature-spec'
@@ -46,6 +47,7 @@ export async function runAdapter(action, dimensions) {
 
 async function output(action, solid, tolerance = 0.035) {
   if (action === 'step') return await solid.blobSTEP().text()
+  if (action === 'drawing') return readDrawing(solid)
   const mesh = solid.mesh({ tolerance, angularTolerance: 0.15 })
   const { vertices, normals, triangles } = mesh
   // Volume (mm³) and surface area (mm²) come from the exact solid, not the mesh.
@@ -167,6 +169,7 @@ export async function runStep(action, data) {
   await init()
   const { solid, unit } = readStep(bytes)
   try {
+    if (action === 'drawing') return await output(action, solid)
     const [low, high] = solid.boundingBox.bounds
     const size = high.map((value, axis) => Math.round((value - low[axis]) * 1000) / 1000)
     // Large parts get a coarser mesh, so a robot base does not take as many triangles as a hundred flanges.

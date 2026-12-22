@@ -20,14 +20,17 @@ import { createPartCommands } from './part-commands'
 import { createChangeCommands } from './change-commands'
 import { createLibraryCommands } from './library-commands'
 import { CommandError } from './robot-commands'
-import { describeStep } from './feature-spec'
+import { defaultMaterial, describeStep, materials } from './feature-spec'
 import { runCad } from './adapter-client'
-import { decodeProject, desktop, openNativeProject, readBrowserProject, saveGlb, saveProject, saveScript, saveStep, writeExport } from './project-file'
+import { decodeProject, desktop, openNativeProject, readBrowserProject, saveDocument, saveGlb, saveProject, saveScript, saveStep, writeExport } from './project-file'
 import { taughtUrscript } from './urscript'
 import { createViewport } from './viewport'
 import { WorkspacePanel } from './WorkspacePanel'
 import { partThumbnail } from './part-thumbnail'
+import { DrawingPanel } from './DrawingPanel'
 import { FlangePanel, HolePanel, StepPanel, holeColors } from './StepPanel'
+import { datumPoint, holeCsv, nameHoles } from './hole-table'
+import { rasterizeText } from './rasterize-text'
 import { blankHoles, compareHoles, movePicked, pickAlike, toggleHole } from './hole-check'
 import { blankFit, pickFrame, pickSteps } from './flange-frame'
 import { packStep, stepLimit, stepPartName } from './step-file'
@@ -59,7 +62,7 @@ const modes = [
 ]
 
 // A STEP file name from a part name: letters, digits, spaces, - and _ only.
-const stepFileName = (name) => (name.normalize('NFC').replace(/[^\p{L}\p{M}\p{N} _-]+/gu, '-').replace(/^[ -]+|[ -]+$/g, '') || 'part') + '.step'
+const fileName = (name, ending) => (name.normalize('NFC').replace(/[^\p{L}\p{M}\p{N} _-]+/gu, '-').replace(/^[ -]+|[ -]+$/g, '') || 'part') + ending
 
 export default function App() {
   const mount = useRef(null)
@@ -116,6 +119,9 @@ export default function App() {
   // and the mesh of the part fitted to it: { key, built, error }.
   const flange = (cadSource === 'step' && activePart.flange) || null
   const [flangePick, setFlangePick] = useState(null)
+  // Where the production drawing measures holes from, and which of its files is being made.
+  const [datum, setDatum] = useState('origin')
+  const [productionExporting, setProductionExporting] = useState('')
   const [fitted, setFitted] = useState({ key: null, built: null, error: '' })
   const cadBuilding = cadMeshBuilding || (cadSource === 'adapter' && adapterBuilding)
   const [stepExporting, setStepExporting] = useState(false)
@@ -992,13 +998,41 @@ export default function App() {
     }
   }
 
+  // Runs a kernel action on the part open in CAD mode, so every export comes from the same data.
+  function buildShown(action) {
+    if (stepData) return runCad(action, stepData, 'step')
+    if (cadSource === 'trace') return runCad(action, traceSpec, 'trace')
+    if (cadSource === 'feature') return runCad(action, features, 'feature')
+    return runCad(action, adapterCommands.get_body().dimensions)
+  }
+
+  // The production drawing ('pdf') or hole table ('csv') of the part open in CAD mode.
+  async function exportProduction(kind) {
+    setProductionExporting(kind)
+    try {
+      const name = activePart.name
+      const material = cadSource === 'feature' ? materials[features.material ?? defaultMaterial].label : null
+      const [drawing, { drawSheets }] = await Promise.all([buildShown('drawing'), import('./drawing-sheet')])
+      const { other, holes, bounds } = drawing
+      if (kind === 'csv' && !holes.length) throw new Error(name + ' has no round holes along Z to list.')
+      const now = new Date()
+      const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((value) => String(value).padStart(2, '0')).join('-')
+      const document = kind === 'pdf' ? drawSheets(drawing, { name, date, datum, material, rasterize: rasterizeText }) : holeCsv(nameHoles(holes, datumPoint(datum, bounds)), datum)
+      if (await saveDocument(document, fileName(name, kind === 'pdf' ? ' drawing.pdf' : ' holes.csv'))) {
+        setNotice(name + (kind === 'pdf' ? ' drawing exported as PDF.' : ' hole table exported as CSV.') + (other ? ' ' + other + (other === 1 ? ' hole' : ' holes') + ' not along Z left out of the table.' : ''))
+      }
+    } catch (failure) {
+      setNotice(failure?.message ?? String(failure))
+    } finally {
+      setProductionExporting('')
+    }
+  }
+
   async function exportAdapter() {
     setStepExporting(true)
     try {
-      const tracing = cadSource === 'trace'
-      const featured = cadSource === 'feature'
-      const document = stepData ? await runCad('step', stepData, 'step') : tracing ? await runCad('step', traceSpec, 'trace') : featured ? await runCad('step', features, 'feature') : await runCad('step', adapterCommands.get_body().dimensions)
-      if (await saveStep(document, stepFileName(activePart.name))) setNotice(activePart.name + ' exported as STEP.')
+      const document = await buildShown('step')
+      if (await saveStep(document, fileName(activePart.name, '.step'))) setNotice(activePart.name + ' exported as STEP.')
     } catch (failure) {
       setNotice(failure?.message ?? String(failure))
     } finally {
@@ -1812,6 +1846,8 @@ export default function App() {
             {workspace === 'cad' && stepData && flange && <HolePanel holes={flange.holes} result={holeCheck} picking={flangePick === 'holes'} ready={Boolean(flangeFaces)} locked={Boolean(preview) || stepImporting}
               onPick={(on) => { setMeasure(false); setFlangePick(on ? 'holes' : null) }} onAlike={() => partAction(() => changeHoles({ picked: pickAlike(flange.holes.picked, flangeFaces, flange.frame) }))}
               onChange={(change) => partAction(() => changeHoles(change))} partName={fittedPart?.name} />}
+            {workspace === 'cad' && <DrawingPanel datum={datum} onDatum={setDatum} onExport={exportProduction} busy={productionExporting}
+              disabled={!ready || cadBuilding || Boolean(preview) || Boolean(cadError) || (cadSource === 'trace' && !traceSpec)} />}
             {traceOpened && <div hidden={workspace !== 'cad' || cadSource !== 'trace'}>
               <Suspense fallback={<p className="mode-copy">Loading trace tools…</p>}>
                 <TracePanel {...traced.panelProps} onBuild={traced.build} onExport={exportAdapter} building={cadBuilding || !ready} exporting={stepExporting}

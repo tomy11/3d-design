@@ -107,7 +107,7 @@ export function readFaces(solid, { vertices, triangles, faceGroups }) {
       if (last[0] - first[0] < 1e-6 || ![first, last].some(([, edge]) => Math.abs(edge - radius) < 0.01)) continue
       const slope = (last[1] - first[1]) / (last[0] - first[0])
       if (!places.every(([along, edge]) => Math.abs(first[1] + slope * (along - first[0]) - edge) < 0.01)) continue
-      return { ...face, point, direction, from: first[0], to: last[0], hole: true }
+      return { ...face, point, direction, from: first[0], to: last[0], ends: [first[1], last[1]], hole: true }
     }
     return { start: face.start, count: face.count, type: 'other' }
   })

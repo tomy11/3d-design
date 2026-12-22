@@ -87,16 +87,34 @@ async fn save_step(app: AppHandle, document: String, name: Option<String>) -> Re
     )
 }
 
-// A STEP file name from the page: letters (Thai included), digits, spaces, - and _, then .step.
+// A production drawing (PDF, written as plain ASCII) or a hole table (CSV) from the page.
+#[tauri::command]
+async fn save_document(app: AppHandle, document: String, name: String) -> Result<bool, String> {
+    let (label, ext, valid) = if name.ends_with(".pdf") {
+        ("PDF drawing", "pdf", document.is_ascii() && document.starts_with("%PDF-1."))
+    } else {
+        ("CSV table", "csv", name.ends_with(".csv") && document.starts_with("\u{FEFF}Hole,"))
+    };
+    if !valid || document.len() > STEP_LIMIT {
+        return Err("The generated document is invalid.".into());
+    }
+    save_with_dialog(&app, label, ext, &file_name(Some(&name), ext), document.as_bytes())
+}
+
 fn step_name(name: Option<&str>) -> String {
-    name.and_then(|name| name.strip_suffix(".step"))
+    file_name(name, "step")
+}
+
+// A file name from the page: letters (Thai included), digits, spaces, - and _, then the extension.
+fn file_name(name: Option<&str>, ext: &str) -> String {
+    name.and_then(|name| name.strip_suffix(ext)?.strip_suffix('.'))
         .filter(|stem| {
             let count = stem.chars().count();
             (1..=60).contains(&count)
                 && !stem.starts_with([' ', '.'])
                 && stem.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '\u{0E00}'..='\u{0E7F}'))
         })
-        .map_or_else(|| "part.step".to_string(), |stem| format!("{stem}.step"))
+        .map_or_else(|| format!("part.{ext}"), |stem| format!("{stem}.{ext}"))
 }
 
 fn save_with_dialog(
@@ -259,6 +277,7 @@ fn main() {
             open_project,
             save_project,
             save_step,
+            save_document,
             save_glb,
             save_script,
             write_export,
@@ -271,6 +290,7 @@ fn main() {
         open_project,
         save_project,
         save_step,
+        save_document,
         save_glb,
         save_script,
         write_export
@@ -298,5 +318,7 @@ mod tests {
         assert_eq!(super::step_name(Some("../etc/passwd.step")), "part.step");
         assert_eq!(super::step_name(Some("plate.stl")), "part.step");
         assert_eq!(super::step_name(None), "part.step");
+        assert_eq!(super::file_name(Some("แผ่นยึด holes.csv"), "csv"), "แผ่นยึด holes.csv");
+        assert_eq!(super::file_name(Some("../plate.pdf"), "pdf"), "part.pdf");
     }
 }

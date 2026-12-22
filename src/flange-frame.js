@@ -15,7 +15,7 @@ import { blankHoles, checkHoles, pickHole } from './hole-check.js'
 //   count are its place in the mesh index; type is 'plane' (point its centre, direction its outward
 //   normal), 'cylinder' (point on and direction along its axis, which it spans from..to; sweep is how far it goes
 //   round in radians and hole whether it is the inside wall of a hole), 'cone' (a countersink or drill point,
-//   on the axis of the hole it belongs to, spanning from..to) or 'other'.
+//   on the axis of the hole it belongs to, spanning from..to with radius ends[0]..ends[1]) or 'other'.
 
 export const pickSteps = ['face', 'centre', 'direction']
 export const blankFit = { part: null, turn: 0, flip: false, gap: 0 }
