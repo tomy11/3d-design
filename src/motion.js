@@ -101,6 +101,22 @@ export function setKeyframeSpeed(keys, frame, speed) {
   })
 }
 
+// Changes how the arm reaches one keyframe: its motion, its average speed (null clears it), or both.
+// The speed is checked against the motion the move ends up with. Returns { keys }, not yet retimed,
+// or { error } when the keyframe or the speed is not valid, so nothing is half applied.
+export function changeMove(keys, frame, { motion, speed }) {
+  const index = keys.findIndex((key) => key.frame === frame)
+  if (index < 1) return { error: 'Motion and speed are set on a pose that has one before it.' }
+  const moved = motion === undefined ? keys : setKeyframeMotion(keys, frame, motion)
+  if (speed === undefined) return { keys: moved }
+  const kind = moved[index].motion ?? 'joint'
+  const [low, high] = speedLimits[kind]
+  if (speed !== null && !(Number.isFinite(speed) && speed >= low && speed <= high)) {
+    return { error: 'A ' + kind + ' speed must be ' + low + ' to ' + high + ' ' + speedUnits[kind] + '.' }
+  }
+  return { keys: setKeyframeSpeed(moved, frame, speed) }
+}
+
 // measure(previous, key) returns { mm, deg }: the TCP's straight-line distance and the largest joint
 // change between two keyframes. A keyframe with a speed takes as many frames as its move needs at that
 // speed (at least one); one without keeps its gap from the keyframe before. Later keyframes move with

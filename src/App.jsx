@@ -29,7 +29,7 @@ import { WorkspacePanel } from './WorkspacePanel'
 import { partThumbnail } from './part-thumbnail'
 import { traceToSpec } from './trace'
 import { addPart, blankPart, changedKinds, encodeLibrary, defaultLibrary, fillData, findPart, kindLabels, legacyIds, openPart, partData, removePart, renamePart } from './part-library'
-import { moveTimings, retimeKeys, saveKeyframe, setKeyframeMotion, setKeyframeSpeed, speedLimits, speedUnits, teachLimits } from './motion'
+import { changeMove, moveTimings, retimeKeys, saveKeyframe, teachLimits } from './motion'
 
 // The trace workbench (image tracing, straightening, mesh tools) loads the first time it is opened.
 const TracePanel = lazy(() => import('./TracePanel').then((module) => ({ default: module.TracePanel })))
@@ -181,8 +181,7 @@ export default function App() {
         setNotice('Joint angles set via MCP.')
       },
       savePose: (at, motion) => savePoseAt(at, 'MCP', motion),
-      setMotion: (at, motion) => setMotion(at, motion, 'MCP'),
-      setSpeed: (at, speed) => setSpeed(at, speed),
+      setMove: (at, change) => setMove(at, change, 'MCP'),
       setLength: (frames) => setTeachLength(frames),
       timings: () => moveTimings(taughtRef.current, measureMove, fps),
       script: () => taughtScript(),
@@ -463,6 +462,7 @@ export default function App() {
     setOverrides(saved.overrides)
     frameRef.current = saved.frame
     overridesRef.current = saved.overrides
+    keepPlayhead()
     refreshPose()
   }
 
@@ -600,6 +600,16 @@ export default function App() {
     }
   }
 
+  // Undo and Redo can shorten the taught program; the playhead must not stay past its end, where a
+  // saved project could not be opened again.
+  function keepPlayhead() {
+    if (workspaceRef.current !== 'teach' || frameRef.current <= teachLengthRef.current) return
+    setPlaying(false)
+    frameRef.current = teachLengthRef.current
+    setFrame(teachLengthRef.current)
+    refreshPose()
+  }
+
   // Returns the label of the change it reverted or reapplied, or null.
   function moveHistory(direction) {
     if (adapterCommands.getSnapshot().building) return null
@@ -608,6 +618,7 @@ export default function App() {
     if (!change) return null
     const undo = direction === 'undo'
     restoreChange(change, undo)
+    keepPlayhead()
     history.current[undo ? 'redo' : 'undo'].push(change)
     editRevision.current += 1
     setHistoryVersion((version) => version + 1)
@@ -620,7 +631,7 @@ export default function App() {
     length: teachLength,
     timings: moveTimings(shownTaught, measureMove, fps),
     onLength: (seconds) => setTeachLength(Math.round(seconds * fps)),
-    onSpeed: (at, speed) => setSpeed(at, speed),
+    onSpeed: (at, speed) => setMove(at, { speed }).error ?? null,
     onExport: exportScript,
   } : null
 
@@ -1091,29 +1102,24 @@ export default function App() {
     savePoseAt(frame)
   }
 
-  // Sets how the arm reaches the keyframe at a frame: a joint move or a straight TCP line.
-  function setMotion(at, motion, via = '') {
+  // Sets how the arm reaches the keyframe at a frame (a joint move or a straight TCP line), the move's
+  // average speed (mm/s for linear, °/s for joint, null to clear it), or both, as one Undo step.
+  // Returns { error } with nothing changed, or { segment }: the solved linear move, or null.
+  function setMove(at, { motion, speed }, via = '') {
     const before = taughtRef.current
+    const { keys, error } = changeMove(before, at, { motion, speed })
+    if (error) return { error }
     const index = before.findIndex((key) => key.frame === at)
-    const next = commitTaught(before, setKeyframeMotion(before, at, motion), motion + ' move')
-    if (!next) return null
-    const solved = linearMotion(next)?.segments.find((segment) => segment.to === next[index].frame)
-    setNotice(solved && solved.status !== 'linear'
-      ? 'The straight line to frame ' + at + ' is not reachable, so it plays as a joint move.'
-      : 'Frame ' + at + ' is reached by a ' + motion + ' move' + (via ? ' via ' + via : '') + '.')
-    return solved ?? null
-  }
-
-  // Sets the average speed of the move into a keyframe (mm/s for linear, °/s for joint), or clears it
-  // with null so the move keeps its time. Returns an error message, or null when it applied.
-  function setSpeed(at, speed) {
-    const before = taughtRef.current
-    const key = before.find((item) => item.frame === at)
-    if (!key || key === before[0]) return 'Speed is set on a pose that has one before it.'
-    const motion = key.motion ?? 'joint'
-    const [low, high] = speedLimits[motion]
-    if (speed !== null && !(Number.isFinite(speed) && speed >= low && speed <= high)) return 'A ' + motion + ' speed must be ' + low + ' to ' + high + ' ' + speedUnits[motion] + '.'
-    return commitTaught(before, setKeyframeSpeed(before, at, speed), 'move speed') ? null : 'That would make the program too long.'
+    const next = commitTaught(before, keys, motion === undefined ? 'move speed' : motion + ' move')
+    if (!next) return { error: 'That would make the program too long.' }
+    const landed = next[index].frame
+    const segment = linearMotion(next)?.segments.find((item) => item.to === landed) ?? null
+    if (motion !== undefined) {
+      setNotice(segment && segment.status !== 'linear'
+        ? 'The straight line to frame ' + landed + ' is not reachable, so it plays as a joint move.'
+        : 'Frame ' + landed + ' is reached by a ' + motion + ' move' + (via ? ' via ' + via : '') + '.')
+    }
+    return { segment }
   }
 
   function deletePose(at) {
@@ -1618,7 +1624,7 @@ export default function App() {
             </div>}
             {(workspace === 'teach' || workspace === 'pick') && <ToolFrame values={toolValues} axes={showAxes} setAxes={setShowAxes} pick={workspace === 'pick'}
               onTarget={workspace === 'teach' && ready && !preview ? moveTcp : null} />}
-            {workspace === 'teach' && <TeachPanels pose={shownPose} setJoint={setJoint} frame={frame} ready={ready && !preview} onJog={jogTcp} tcpControl={tcpControl} setTcpControl={setTcpControl} keys={shownTaught} onSeek={(at) => { setPlaying(false); seek(at) }} onSave={savePose} onDelete={deletePose} clearance={teachClearance?.keys === shownTaught ? teachClearance : null} timing={teachTiming} onMotion={(at, motion) => setMotion(at, motion)} segments={workspace === 'teach' ? linearMotion(shownTaught)?.segments ?? [] : []} />}
+            {workspace === 'teach' && <TeachPanels pose={shownPose} setJoint={setJoint} frame={frame} ready={ready && !preview} onJog={jogTcp} tcpControl={tcpControl} setTcpControl={setTcpControl} keys={shownTaught} onSeek={(at) => { setPlaying(false); seek(at) }} onSave={savePose} onDelete={deletePose} clearance={teachClearance?.keys === shownTaught ? teachClearance : null} timing={teachTiming} onMotion={(at, motion) => setMove(at, { motion })} segments={workspace === 'teach' ? linearMotion(shownTaught)?.segments ?? [] : []} />}
             {workspace === 'pick' && <PickPanel frame={frame} seek={(at) => { setPlaying(false); seek(at) }}
               mount={toolMount} onMount={setToolMount} retarget={retarget} onRetarget={setRetarget} clearance={clearance} partName={findPart(library, library.mounted).name} />}
             {workspace === 'service' && <ServicePanels joint={serviceJoint} setJoint={setServiceJoint} separation={separation} setSeparation={setSeparation}

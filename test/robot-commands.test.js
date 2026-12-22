@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createRobotCommands } from '../src/robot-commands.js'
 import { createRequestLog } from '../src/mcp-requests.js'
-import { moveTimings, retimeKeys, saveKeyframe, setKeyframeMotion, setKeyframeSpeed } from '../src/motion.js'
+import { changeMove, moveTimings, retimeKeys, saveKeyframe } from '../src/motion.js'
 
 const joints = ['J1', 'J2', 'J3', 'J4', 'J5', 'J6'].map((joint, index) => ({ joint, limit: index === 2 ? 160 : 360 }))
 
@@ -20,19 +20,20 @@ function workbench() {
       writeScript: async (script, revision) => ({ path: '/exports/ur10e-taught-program-r' + revision + '.script', bytes: script.length }),
       setPose(angles) { record({ label: 'joint angles', before: { pose: state.pose, workspace: state.workspace }, after: { pose: angles, workspace: 'teach' } }); state.pose = angles; state.workspace = 'teach'; state.frame = 0 },
       savePose(frame, motion) { const before = state.taught; state.taught = saveKeyframe(before, { frame, angles: state.pose, motion }); state.frame = frame; record({ label: 'taught pose', before: { taught: before }, after: { taught: state.taught } }) },
-      setMotion(frame, motion) { const before = state.taught; state.taught = setKeyframeMotion(before, frame, motion); record({ label: motion + ' move', before: { taught: before }, after: { taught: state.taught } }); return motion === 'linear' ? { from: 0, to: frame, status: 'unreachable', frame: 20, short_mm: 4.2, length_mm: 300 } : null },
       undo() { const change = state.undo.pop(); state.redo.push(change); Object.assign(state, change.before); state.revision++; return change.label },
       redo() { const change = state.redo.pop(); state.undo.push(change); Object.assign(state, change.after); state.revision++; return change.label },
       tcpAt: (angles) => ({ position: [angles[0], 0, 0], rotation: [0, 0, 0] }),
       // Distances: J1 degrees as mm along X, and the largest joint change.
-      setSpeed(frame, speed) {
+      setMove(frame, { motion, speed }) {
         const before = state.taught
-        const timed = retimeKeys(setKeyframeSpeed(before, frame, speed), measure, 30)
-        if (timed.at(-1).frame > 1800) return 'too long'
+        const { keys, error } = changeMove(before, frame, { motion, speed })
+        if (error) return { error }
+        const timed = retimeKeys(keys, measure, 30)
+        if (timed.at(-1).frame > 1800) return { error: 'too long' }
         state.taught = timed
         state.teachLength = Math.max(state.teachLength, Math.ceil(timed.at(-1).frame / 30) * 30)
-        record({ label: 'move speed', before: { taught: before }, after: { taught: timed } })
-        return null
+        record({ label: motion ? motion + ' move' : 'move speed', before: { taught: before }, after: { taught: timed } })
+        return { segment: motion === 'linear' ? { from: 0, to: frame, status: 'unreachable', frame: 20, short_mm: 4.2, length_mm: 300 } : null }
       },
       setLength(frames) {
         if (frames < (state.taught.at(-1)?.frame ?? 0)) return 'cuts off a pose'
@@ -165,6 +166,23 @@ test('set_keyframe_motion can set a move speed, which retimes the poses after it
   assert.equal(state.taught[1].speed, 15)
   assert.throws(() => commands.set_keyframe_motion({ expected_revision: timed.revision, frame: 180, speed: 'fast' }), { code: 'INVALID_SPEED' })
   assert.throws(() => commands.set_keyframe_motion({ expected_revision: timed.revision, frame: 180 }), { code: 'INVALID_MOTION' })
+})
+
+test('set_keyframe_motion applies motion and speed as one edit, or changes nothing', () => {
+  const { state, commands } = workbench()
+  state.taught = [{ frame: 0, angles: [0, 0, 0, 0, 0, 0] }, { frame: 30, angles: [90, 0, 0, 0, 0, 0] }]
+  const before = state.taught
+  // Too fast for a linear move, and slow enough to run past the longest program.
+  for (const speed of [99999, 1]) {
+    assert.throws(() => commands.set_keyframe_motion({ expected_revision: 4, frame: 30, motion: 'linear', speed }), { code: 'INVALID_SPEED' })
+    assert.equal(state.taught, before)
+    assert.deepEqual([state.revision, state.undo.length], [4, 0])
+  }
+  // 1000 is past the joint limit but fine for the linear move it becomes.
+  const done = commands.set_keyframe_motion({ expected_revision: 4, frame: 30, motion: 'linear', speed: 1000 })
+  assert.deepEqual([done.revision, done.motion, done.move.speed_set, state.undo.length], [5, 'linear', 1000, 1])
+  commands.undo({ expected_revision: 5 })
+  assert.equal(state.taught, before)
 })
 
 test('set_program_length changes the length but never cuts off a pose', () => {

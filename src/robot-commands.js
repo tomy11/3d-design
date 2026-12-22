@@ -16,8 +16,9 @@ const round = (value) => Math.round(value * 1000) / 1000
 
 // joints: [{ joint: 'J1', limit }]. teachEnd: the last frame of the taught timeline.
 // read() returns { revision, workspace, frame, pose, poseCount, taught, teachLength, canUndo, canRedo, busy }.
-// effects: { setPose(angles), savePose(frame, motion) -> landed frame | null, setMotion(frame, motion) -> linear segment or null,
-//   setSpeed(frame, speed | null) -> error | null, setLength(frames) -> error | null, timings() -> moveTimings,
+// effects: { setPose(angles), savePose(frame, motion) -> landed frame | null, 
+//   setMove(frame, { motion?, speed? }) -> { error } with nothing changed, or { segment } (the solved linear move or null) as one Undo step,
+//   setLength(frames) -> error | null, timings() -> moveTimings,
 //   undo(), redo(), tcpAt(angles) }; undo and redo
 // return the label of the change they reverted, or null when there was nothing to revert.
 export function createRobotCommands({ joints, teachEnd, read, effects }) {
@@ -98,11 +99,8 @@ export function createRobotCommands({ joints, teachEnd, read, effects }) {
     if (index < 0) throw fail('KEYFRAME_NOT_FOUND', 'There is no taught pose at that frame. Read get_robot_pose for the taught frames.')
     if (index === 0) throw fail('INVALID_FRAME', 'The first pose has nothing before it to move from.')
     if (state.busy) throw fail('WORKBENCH_BUSY', 'The workbench is rebuilding. Retry in a moment.')
-    const segment = motion === undefined ? null : effects.setMotion(frame, motion)
-    if (speed !== undefined) {
-      const problem = effects.setSpeed(read().taught[index].frame, speed)
-      if (problem) throw fail('INVALID_SPEED', problem)
-    }
+    const { error, segment } = effects.setMove(frame, { motion, speed })
+    if (error) throw fail(speed === undefined ? 'INVALID_MOTION' : 'INVALID_SPEED', error)
     const after = read()
     const key = after.taught[index]
     const move = effects.timings()[index - 1]
@@ -110,7 +108,7 @@ export function createRobotCommands({ joints, teachEnd, read, effects }) {
       revision: after.revision, frame: key.frame, motion: key.motion ?? 'joint',
       move: { from: move.from, to: move.to, seconds: round(move.seconds), average_speed: round(move.speed), unit: move.unit, speed_set: move.set },
       program_length_s: round(after.teachLength / 30),
-      ...(segment && { line: { from: segment.from, to: segment.to, status: segment.status, length_mm: segment.length_mm, ...(segment.frame !== undefined && { frame: segment.frame }), ...(segment.short_mm !== undefined && { short_mm: segment.short_mm }) } }),
+      ...(motion !== undefined && segment && { line: { from: segment.from, to: segment.to, status: segment.status, length_mm: segment.length_mm, ...(segment.frame !== undefined && { frame: segment.frame }), ...(segment.short_mm !== undefined && { short_mm: segment.short_mm }) } }),
     }
   }
 
