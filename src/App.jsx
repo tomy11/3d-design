@@ -27,8 +27,10 @@ import { taughtUrscript } from './urscript'
 import { createViewport } from './viewport'
 import { WorkspacePanel } from './WorkspacePanel'
 import { partThumbnail } from './part-thumbnail'
+import { StepPanel } from './StepPanel'
+import { packStep, stepLimit, stepPartName } from './step-file'
 import { traceToSpec } from './trace'
-import { addPart, blankPart, changedKinds, encodeLibrary, defaultLibrary, fillData, findPart, kindLabels, legacyIds, openPart, partData, removePart, renamePart } from './part-library'
+import { addPart, blankPart, changedKinds, encodeLibrary, defaultLibrary, fillData, findPart, freeName, kindLabels, legacyIds, openPart, partData, removePart, renamePart } from './part-library'
 import { changeMove, moveTimings, retimeKeys, saveKeyframe, teachLimits } from './motion'
 
 // The trace workbench (image tracing, straightening, mesh tools) loads the first time it is opened.
@@ -102,6 +104,12 @@ export default function App() {
   const [featureShown, setFeatureShown] = useState(null)
   const featureStats = useMemo(() => featureShown && featureShown.volume !== undefined
     ? { volume: featureShown.volume, area: featureShown.area, size: boundingSize(featureShown.positions) } : null, [featureShown])
+  // Imported STEP files never change, so each is read once: its data -> a promise of its mesh, which
+  // also has the file's unit and the size in mm.
+  const stepMeshes = useRef(new WeakMap())
+  const stepData = cadSource === 'step' ? activePart.data : null
+  const [stepShown, setStepShown] = useState({ data: null, mesh: null })
+  const [stepImporting, setStepImporting] = useState(false)
   const cadBuilding = cadMeshBuilding || (cadSource === 'adapter' && adapterBuilding)
   const [stepExporting, setStepExporting] = useState(false)
   const [snap, setSnap] = useState(false)
@@ -388,6 +396,16 @@ export default function App() {
     const mesh = await runCad('mesh', spec, 'feature')
     featureMesh.current = { spec, mesh }
     return mesh
+  }
+
+  function readStepPart(data) {
+    let reading = stepMeshes.current.get(data)
+    if (!reading) {
+      reading = runCad('mesh', data, 'step')
+      stepMeshes.current.set(data, reading)
+      reading.catch(() => stepMeshes.current.delete(data))
+    }
+    return reading
   }
 
   // The linear moves of a taught keyframe list, solved once per list. Null when there are none.
@@ -691,6 +709,7 @@ export default function App() {
   function livePart(kind) {
     if (kind === 'adapter') return adapterCommands.get_body().dimensions
     if (kind === 'feature') return featuresRef.current
+    if (kind === 'step') return findPart(libraryRef.current, libraryRef.current.current.step).data
     return traced.snapshot()
   }
 
@@ -749,6 +768,29 @@ export default function App() {
     return findPart(after, after.active)
   }
 
+  // Adds a STEP file as a part. The solid is read first, so a file that cannot be used changes nothing.
+  async function importStep(file) {
+    if (stepImporting || projectBusy) return
+    setStepImporting(true)
+    setProjectBusy(true)
+    setNotice('Reading ' + file.name + '…')
+    try {
+      if (file.size > stepLimit) throw new Error('The STEP file is larger than ' + stepLimit / 1024 / 1024 + ' MB.')
+      const data = await packStep(file.name, new Uint8Array(await file.arrayBuffer()))
+      const { size, unit } = await readStepPart(data)
+      if (previewRef.current) throw new Error('A preview is on screen. Apply or discard it, then import again.')
+      const wanted = stepPartName(data.file)
+      const after = editLibrary((filled) => addPart(filled, { kind: 'step', name: freeName(filled.parts, wanted.slice(0, 56)), data }), 'import ' + wanted)
+      switchWorkspace('cad')
+      setNotice('Imported ' + findPart(after, after.active).name + ': ' + size.join(' × ') + ' mm' + (unit && unit !== 'mm' ? ', converted from ' + unit : '') + '.')
+    } catch (failure) {
+      setNotice('Could not import ' + file.name + '. ' + (failure?.message ?? String(failure)))
+    } finally {
+      setStepImporting(false)
+      setProjectBusy(false)
+    }
+  }
+
   function freeCopyName(library, name) {
     const names = new Set(library.parts.map((part) => part.name))
     const base = (name + ' copy').slice(0, 60)
@@ -797,6 +839,20 @@ export default function App() {
   // data, and need open_part before they can be edited or built.
   async function readBody(id = legacyIds.adapter) {
     const part = libraryCommands.part(id)
+    if (part.kind === 'step') {
+      const revision = editRevision.current
+      let read
+      try {
+        read = await readStepPart(part.data)
+      } catch (cause) {
+        throw new CommandError('BUILD_FAILED', 'Open CASCADE could not read the STEP file. ' + (cause?.message ?? String(cause)), revision)
+      }
+      return {
+        ...named({ revision, units: 'mm' }, part), open: libraryRef.current.current.step === part.id, file: part.data.file, file_unit: read.unit,
+        size_mm: read.size, volume_mm3: Math.round(read.volume * 10) / 10, area_mm2: Math.round(read.area * 10) / 10,
+        note: 'An imported STEP file cannot be edited.',
+      }
+    }
     if (libraryRef.current.current[part.kind] === part.id) {
       const body = part.kind === 'adapter' ? adapterCommands.get_body() : part.kind === 'feature' ? await partCommands.readFeaturePart() : partCommands.tracedBody()
       return { ...named(body, part), open: true }
@@ -814,7 +870,7 @@ export default function App() {
   async function exportPartStep(args) {
     const library = libraryRef.current
     const part = libraryCommands.part(args.body ?? library.active)
-    if (library.current[part.kind] === part.id) return { ...await partCommands.export_step({ ...args, body: legacyIds[part.kind] }), body: part.id, name: part.name }
+    if (part.kind !== 'step' && library.current[part.kind] === part.id) return { ...await partCommands.export_step({ ...args, body: legacyIds[part.kind] }), body: part.id, name: part.name }
     const revision = editRevision.current
     const conflict = () => new CommandError('REVISION_CONFLICT', 'The project has changed. Read it again and retry with its revision.', editRevision.current)
     if (args.expected_revision !== revision) throw conflict()
@@ -840,13 +896,14 @@ export default function App() {
     const current = present.current[part.kind] === id
     if (part.kind === 'adapter') return { mesh: current ? adapterCommands.getSnapshot().mesh ?? await runCad('mesh', adapterCommands.get_body().dimensions) : await runCad('mesh', part.data) }
     if (part.kind === 'feature') return { mesh: current ? await buildFeatures(featuresRef.current) : await runCad('mesh', part.data, 'feature') }
+    if (part.kind === 'step') return { mesh: await readStepPart(part.data) }
     const spec = current ? builtTraceRef.current : traceToSpec(part.data.trace).spec
     return spec ? { mesh: await runCad('mesh', spec, 'trace'), turn: spec.mode === 'revolve' } : null
   }
 
   // What a part's picture shows: its data, so the picture is redrawn when the part changes.
   function thumbKey(part) {
-    if (libraryRef.current.current[part.kind] !== part.id) return part.data
+    if (part.kind === 'step' || libraryRef.current.current[part.kind] !== part.id) return part.data
     return part.kind === 'adapter' ? adapterCommands.getSnapshot().dimensions : part.kind === 'feature' ? featuresRef.current : builtTraceRef.current
   }
 
@@ -868,7 +925,7 @@ export default function App() {
     try {
       const tracing = cadSource === 'trace'
       const featured = cadSource === 'feature'
-      const document = tracing ? await runCad('step', traceSpec, 'trace') : featured ? await runCad('step', features, 'feature') : await runCad('step', adapterCommands.get_body().dimensions)
+      const document = stepData ? await runCad('step', stepData, 'step') : tracing ? await runCad('step', traceSpec, 'trace') : featured ? await runCad('step', features, 'feature') : await runCad('step', adapterCommands.get_body().dimensions)
       if (await saveStep(document, stepFileName(activePart.name))) setNotice(activePart.name + ' exported as STEP.')
     } catch (failure) {
       setNotice(failure?.message ?? String(failure))
@@ -1345,23 +1402,24 @@ export default function App() {
       setCadMeshBuilding(false)
       return
     }
-    const built = tracing ? traceSpec : cadSource === 'feature' ? features : dimensions
-    const build = tracing ? runCad('mesh', traceSpec, 'trace') : cadSource === 'feature' ? buildFeatures(features) : runCad('mesh', dimensions)
+    const built = stepData ?? (tracing ? traceSpec : cadSource === 'feature' ? features : dimensions)
+    const build = stepData ? readStepPart(stepData) : tracing ? runCad('mesh', traceSpec, 'trace') : cadSource === 'feature' ? buildFeatures(features) : runCad('mesh', dimensions)
     if (cadSource === 'feature') setFeatureShown(null)
     build.then((mesh) => {
       if (!current) return
       viewport.current?.setAdapter(mesh, cadSource)
       if (thumbs[shownId]?.key !== built) rememberThumb(shownId, built, mesh)
       if (cadSource === 'feature') setFeatureShown(mesh)
+      if (stepData) setStepShown({ data: stepData, mesh })
     }).catch((failure) => {
       if (!current) return
       const message = failure?.message ?? String(failure)
-      setCadError(cadSource === 'feature' ? message : 'Open CASCADE could not rebuild the solid. ' + message)
+      setCadError(cadSource === 'feature' || stepData ? message : 'Open CASCADE could not rebuild the solid. ' + message)
     }).finally(() => {
       if (current) setCadMeshBuilding(false)
     })
     return () => { current = false }
-  }, [ready, workspace, dimensions, adapterMesh, previewMesh, previewFeatureMesh, library.active, cadSource, traceSpec, features])
+  }, [ready, workspace, dimensions, adapterMesh, previewMesh, previewFeatureMesh, library.active, cadSource, stepData, traceSpec, features])
   // Pictures for the parts not drawn yet, one at a time while the Workspace list is open.
   const partsShown = partsPanel && !focused
   useEffect(() => {
@@ -1534,10 +1592,11 @@ export default function App() {
           </div>
         </div>
         <div className={`workbench ${inspectorVisible ? 'has-sidebar' : ''} ${partsShown ? 'has-parts' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px` }}>
-          {partsShown && <WorkspacePanel library={library} cad={isCad} locked={!ready || Boolean(preview) || adapterBuilding}
+          {partsShown && <WorkspacePanel library={library} cad={isCad} locked={!ready || Boolean(preview) || adapterBuilding || stepImporting}
             thumbs={Object.fromEntries(Object.entries(thumbs).map(([id, thumb]) => [id, thumb.url]))}
             onOpen={(id) => partAction(() => openPartById(id))}
             onCreate={(kind) => partAction(() => createPart(kind))}
+            onImport={importStep}
             onDuplicate={(id) => partAction(() => createPart(null, { copyOf: id }))}
             onRename={(id, name) => partAction(() => renamePartById(id, name))}
             onDelete={(id) => partAction(() => deletePartById(id))}
@@ -1628,6 +1687,8 @@ export default function App() {
               building={cadBuilding || !ready} locked={Boolean(preview)} exporting={stepExporting} error={cadError} />}
             {workspace === 'cad' && cadSource === 'feature' && <FeaturePanel spec={preview?.plan.features?.after ?? features} onChange={changeFeatures} stats={featureStats} sketch={featureSketch} onExport={exportAdapter}
               building={cadBuilding || !ready} exporting={stepExporting} error={cadError} locked={Boolean(preview)} />}
+            {workspace === 'cad' && stepData && <StepPanel data={stepData} info={stepShown.data === stepData ? stepShown.mesh : null} onExport={exportAdapter}
+              building={cadBuilding || !ready} exporting={stepExporting} error={cadError} />}
             {traceOpened && <div hidden={workspace !== 'cad' || cadSource !== 'trace'}>
               <Suspense fallback={<p className="mode-copy">Loading trace tools…</p>}>
                 <TracePanel {...traced.panelProps} onBuild={traced.build} onExport={exportAdapter} building={cadBuilding || !ready} exporting={stepExporting}
@@ -1662,7 +1723,7 @@ export default function App() {
         <footer className="workspace-footer">
           <div className="status-group">
             <span><i className={`footer-dot ${error ? 'error' : !ready || (cadBuilding && isCad) ? 'pending' : ''}`} />{stateLabel}</span>
-            <span className="status-context">{isCad ? 'Parametric solid' : workspace === 'service' ? 'Concept drive' : currentPart && workspace === 'inspect' ? currentPart + ' selected' : 'UR10e · 6 axes'}</span>
+            <span className="status-context">{isCad ? (stepData ? 'Imported STEP' : 'Parametric solid') : workspace === 'service' ? 'Concept drive' : currentPart && workspace === 'inspect' ? currentPart + ' selected' : 'UR10e · 6 axes'}</span>
           </div>
           <div className="status-group">
             <span className="status-platform">{desktop ? 'Desktop' : 'Web'}</span>

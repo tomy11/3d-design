@@ -1,5 +1,5 @@
 import { CommandError } from './robot-commands.js'
-import { checkName, findPart, kindLabels, partKinds, partLimit, resolvePartId } from './part-library.js'
+import { checkName, findPart, editorKinds, kindLabels, partLimit, resolvePartId } from './part-library.js'
 
 // MCP commands for the project's part list: list the parts, open one in CAD mode, add, copy, rename
 // or delete a part, and choose the part mounted on the tool flange.
@@ -71,7 +71,7 @@ export function createLibraryCommands({ read, effects }) {
   function create_part({ expected_revision, kind, name: wanted, copy_of } = {}) {
     checkEditable(expected_revision)
     const source = copy_of === undefined ? null : part(copy_of)
-    if (!source && !partKinds.includes(kind)) throw fail('INVALID_KIND', 'kind must be adapter, feature or trace, or give copy_of.')
+    if (!source && !editorKinds.includes(kind)) throw fail('INVALID_KIND', 'kind must be adapter, feature or trace, or give copy_of. STEP files are imported in the workbench.')
     if (source && kind !== undefined && kind !== source.kind) throw fail('INVALID_KIND', 'A copy has the kind of its source, ' + source.kind + '.')
     if (read().library.parts.length >= partLimit) throw fail('TOO_MANY_PARTS', 'A project holds at most ' + partLimit + ' parts. Delete one to add another.')
     const created = effects.create({ kind: source?.kind ?? kind, name: wanted === undefined ? undefined : name(wanted), copyOf: source?.id })

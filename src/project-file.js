@@ -3,6 +3,7 @@ import { driveIds } from './drive.js'
 import { decodeTrace } from './trace-state.js'
 import { featureDefaults, validateFeatures } from './feature-spec.js'
 import { decodeLibrary, legacyIds } from './part-library.js'
+import { decodeStep } from './step-file.js'
 
 export const PROJECT_EXTENSION = 'assemblylab'
 export const desktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -28,6 +29,8 @@ function download(data, name, type) {
 
 export async function saveProject(project) {
   const document = JSON.stringify({ format: 'assembly-lab', version: 1, ...project }, null, 2)
+  // The limit files are opened with, so what is saved can be opened again.
+  if (new Blob([document]).size > maxBytes) throw new Error('This project exceeds 16 MB. Delete imported parts or images to save it.')
   if (desktop) return command('save_project', { document })
   download(document, 'assembly-lab.' + PROJECT_EXTENSION, 'application/json')
   return true
@@ -104,7 +107,7 @@ export function decodeProject(source, { modes, parts, joints }) {
   clause(integer(service?.joint, 0, 5) && between(service.separation, 0, 1) &&
     id(service.part, driveIds) && ids(service.hidden, driveIds), 'Invalid service settings.')
   // Traced parts were added later, so older projects have none.
-  clause(document.cadSource === undefined || ['adapter', 'trace', 'feature'].includes(document.cadSource), 'Invalid CAD source.')
+  clause(document.cadSource === undefined || ['adapter', 'trace', 'feature', 'step'].includes(document.cadSource), 'Invalid CAD source.')
   // Feature parts came later still; older projects start from the example part.
   const featureProblem = document.features === undefined ? null : validateFeatures(document.features)
   clause(!featureProblem, 'The project has an invalid feature part. ' + featureProblem?.message)
@@ -113,6 +116,7 @@ export function decodeProject(source, { modes, parts, joints }) {
   clause([pickTool.mounted, pickTool.retarget].every((value) => typeof value === 'boolean'), 'Invalid tool mounting.')
   const traced = document.trace === undefined ? null : decodeTrace(document.trace)
   const cadSource = document.cadSource ?? 'adapter'
+  clause(document.library !== undefined || cadSource !== 'step', 'Invalid CAD source.')
   // The part list came after that; older projects have one part of each kind.
   const library = document.library === undefined
     ? { ...decodeLibrary(undefined), active: legacyIds[cadSource], mounted: legacyIds[cadSource] }
@@ -132,5 +136,6 @@ function decodePart(kind, data) {
     if (problem) throw new Error(problem.message)
     return { steps: data.steps, ...(data.material ? { material: data.material } : {}) }
   }
+  if (kind === 'step') return decodeStep(data)
   return decodeTrace(data)
 }

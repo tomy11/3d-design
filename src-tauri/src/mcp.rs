@@ -242,7 +242,7 @@ async fn call_bridge(call: BridgeCall) -> BridgeReply {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct BodyArgs {
-    #[schemars(description = "Part ID from list_parts. Defaults to flange-adapter. The ids flange-adapter, feature-part and traced-part also find the open part of their kind.")]
+    #[schemars(description = "Part ID from list_parts. Defaults to flange-adapter. The ids flange-adapter, feature-part, traced-part and step-part also find the open part of their kind.")]
     id: Option<String>,
 }
 
@@ -385,7 +385,7 @@ struct CreatePartArgs {
     project_id: String,
     #[schemars(description = "Current project revision returned by list_parts.")]
     expected_revision: u64,
-    #[schemars(description = "adapter (a parametric flange adapter), feature (a part built from steps, starting as one box) or trace (a part traced from images, starting empty). Leave out when copying.")]
+    #[schemars(description = "adapter (a parametric flange adapter), feature (a part built from steps, starting as one box) or trace (a part traced from images, starting empty). STEP files are imported in the workbench, not here. Leave out when copying.")]
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
     #[schemars(description = "Name, 1 to 60 characters. Defaults to a free name such as \"Feature part 2\".")]
@@ -597,7 +597,7 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Read a part in the open Assembly Lab workbench by its id from list_parts. Every body has its id, name, kind and open. A part that is not open returns its stored dimensions, steps or trace sizes; call open_part to edit it. For open parts: an adapter returns its committed dimensions and adapter revision; a traced part returns the traced view sizes, solid type, any problem, whether its solid is built, and the project revision; a step-built part returns its ordered steps, its size, volume, area and mass (building it first if needed, or a problem if it fails), and the project revision.",
+        description = "Read a part in the open Assembly Lab workbench by its id from list_parts. Every body has its id, name, kind and open. A part that is not open returns its stored dimensions, steps or trace sizes; call open_part to edit it. An imported STEP file cannot be edited; open or not, it returns its file name, the length unit the file was written in (null when not stated) and its size, volume and surface area in mm. For open parts: an adapter returns its committed dimensions and adapter revision; a traced part returns the traced view sizes, solid type, any problem, whether its solid is built, and the project revision; a step-built part returns its ordered steps, its size, volume, area and mass (building it first if needed, or a problem if it fails), and the project revision.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_body(&self, Parameters(args): Parameters<BodyArgs>) -> CallToolResult {
@@ -692,7 +692,7 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "List the parts in the open project: each part's id, name and kind (adapter, feature or trace), and whether it is open (in its editor, so get_body reports it in full and the edits for its kind change it), active (shown in CAD mode) or mounted on the tool flange in Pick & Place. Returns the project revision for the part edits.",
+        description = "List the parts in the open project: each part's id, name and kind (adapter, feature, trace or step, an imported STEP file), and whether it is open (in its editor, so get_body reports it in full and the edits for its kind change it), active (shown in CAD mode) or mounted on the tool flange in Pick & Place. Returns the project revision for the part edits.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_parts(&self) -> CallToolResult {

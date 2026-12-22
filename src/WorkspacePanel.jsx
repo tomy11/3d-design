@@ -1,18 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
-import { Box, Copy, FolderKanban, Pencil, Pin, Plus, ScanLine, Search, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { Box, Copy, FileBox, FolderKanban, Pencil, Pin, Plus, ScanLine, Search, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import { IconButton } from './InspectPanels'
-import { kindLabels, nameLimit, partKinds } from './part-library'
+import { editorKinds, kindLabels, nameLimit } from './part-library'
 
-const kindIcons = { adapter: SlidersHorizontal, feature: Box, trace: ScanLine }
+const kindIcons = { adapter: SlidersHorizontal, feature: Box, trace: ScanLine, step: FileBox }
 
 // The project's parts on the left of the workbench: open one in CAD mode, add, copy, rename or delete
 // parts, and choose the one mounted on the tool flange. locked: a preview is on screen or a part is
-// rebuilding, so the list cannot change.
-export function WorkspacePanel({ library, thumbs, cad, locked, onOpen, onCreate, onDuplicate, onRename, onDelete, onMount }) {
+// rebuilding or being imported, so the list cannot change.
+export function WorkspacePanel({ library, thumbs, cad, locked, onOpen, onCreate, onImport, onDuplicate, onRename, onDelete, onMount }) {
   const [adding, setAdding] = useState(false)
   const [renaming, setRenaming] = useState(null)
   const [query, setQuery] = useState('')
   const menu = useRef(null)
+  const stepInput = useRef(null)
   useEffect(() => {
     if (!adding) return
     const close = (event) => { if (!menu.current?.contains(event.target)) setAdding(false) }
@@ -29,11 +30,13 @@ export function WorkspacePanel({ library, thumbs, cad, locked, onOpen, onCreate,
         <div className="parts-add" ref={menu}>
           <IconButton label="New part" aria-expanded={adding} disabled={locked} onClick={() => setAdding(!adding)}><Plus size={16} /></IconButton>
           {adding && <div className="parts-menu" role="menu">
-            {partKinds.map((kind) => {
+            {editorKinds.map((kind) => {
               const Icon = kindIcons[kind]
               return <button key={kind} role="menuitem" onClick={() => { setAdding(false); onCreate(kind) }}><Icon size={14} /> {kindLabels[kind]}</button>
             })}
+            <button role="menuitem" onClick={() => { setAdding(false); stepInput.current.click() }}><FileBox size={14} /> Import STEP…</button>
           </div>}
+          <input ref={stepInput} type="file" accept=".step,.stp,.p21" hidden aria-label="STEP file" onChange={(event) => { const file = event.target.files?.[0]; if (file) onImport(file); event.target.value = '' }} />
         </div>
       </div>
       {library.parts.length > 5 && <label className="parts-search"><Search size={13} />

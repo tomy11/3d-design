@@ -1,21 +1,27 @@
 import { adapterDefaults } from './adapter-spec.js'
 import { emptyTrace } from './trace-state.js'
+import { stepBudget } from './step-file.js'
 
-// The project's parts: any number of flange adapters, step-built parts and traced parts. Each kind
+// The project's parts: any number of flange adapters, step-built parts, traced parts and imported STEP
+// files. Each kind
 // has one editor in the workbench, so for every kind one part is "current": its data lives in that
 // editor, and its own data field here is ignored (null when saved). The other parts keep their data
-// here. One part is active, the one CAD mode shows, and one is mounted on the tool flange.
+// here. Imported STEP files have no editor, so all of them keep their data here, the current one too.
+// One part is active, the one CAD mode shows, and one is mounted on the tool flange.
 //
-// library: { parts: [{ id, name, kind, data }], current: { adapter, feature, trace } (part ids or
+// library: { parts: [{ id, name, kind, data }], current: { adapter, feature, trace, step } (part ids or
 //   null when the project has no part of that kind), active, mounted }.
-// data: adapter dimensions, a feature spec { steps, material? }, or a trace { trace, images }.
+// data: adapter dimensions, a feature spec { steps, material? }, a trace { trace, images }, or a
+//   STEP file { file, bytes, gzip } (see step-file.js).
 
-export const partKinds = ['adapter', 'feature', 'trace']
-export const kindLabels = { adapter: 'Flange adapter', feature: 'Part steps', trace: 'Traced part' }
+// The kinds with an editor. Only these can be started blank.
+export const editorKinds = ['adapter', 'feature', 'trace']
+export const partKinds = [...editorKinds, 'step']
+export const kindLabels = { adapter: 'Flange adapter', feature: 'Part steps', trace: 'Traced part', step: 'STEP file' }
 // The part ids projects had before there could be more than one of each kind. MCP clients may
-// still use them for the current part of that kind.
-export const legacyIds = { adapter: 'flange-adapter', feature: 'feature-part', trace: 'traced-part' }
-const defaultNames = { adapter: 'Flange adapter', feature: 'Feature part', trace: 'Traced part' }
+// still use them for the current part of that kind. STEP parts came later; theirs only finds the current one.
+export const legacyIds = { adapter: 'flange-adapter', feature: 'feature-part', trace: 'traced-part', step: 'step-part' }
+const defaultNames = { adapter: 'Flange adapter', feature: 'Feature part', trace: 'Traced part', step: 'STEP part' }
 export const nameLimit = 60
 // The most parts a project holds. Adding, copying and opening a file all use it, so a project that can
 // be made can be opened again.
@@ -23,8 +29,8 @@ export const partLimit = 200
 
 export function defaultLibrary() {
   return {
-    parts: partKinds.map((kind) => ({ id: legacyIds[kind], name: defaultNames[kind], kind, data: null })),
-    current: { ...legacyIds },
+    parts: editorKinds.map((kind) => ({ id: legacyIds[kind], name: defaultNames[kind], kind, data: null })),
+    current: { ...legacyIds, step: null },
     active: legacyIds.adapter,
     mounted: legacyIds.adapter,
   }
@@ -95,8 +101,12 @@ export function openPart(library, id) {
 
 // Adds a part and opens it. data is required; the name is made free when not given.
 export function addPart(library, { kind, name, data }) {
-  if (!partKinds.includes(kind)) throw new Error('kind must be adapter, feature or trace.')
+  if (!partKinds.includes(kind)) throw new Error('kind must be adapter, feature, trace or step.')
   if (library.parts.length >= partLimit) throw new Error('A project holds at most ' + partLimit + ' parts. Delete one to add another.')
+  const stored = library.parts.reduce((sum, part) => sum + (part.kind === 'step' ? part.data.gzip.length : 0), 0)
+  if (kind === 'step' && stored + data.gzip.length > stepBudget) {
+    throw new Error('A project holds at most ' + stepBudget / 1024 / 1024 + ' MB of compressed STEP files. Delete one to add another.')
+  }
   const id = nextPartId(library.parts)
   const part = { id, name: name === undefined ? freeName(library.parts, defaultNames[kind]) : checkName(name), kind, data }
   return openPart({ ...library, parts: [...library.parts, part] }, id)
@@ -132,13 +142,16 @@ export function removePart(library, id) {
 // The kinds whose current part differs between two libraries: their editors need loading.
 export const changedKinds = (from, to) => partKinds.filter((kind) => from.current[kind] !== to.current[kind] && to.current[kind])
 
+// Whether a project file keeps a part's data in the fields of its kind's editor instead of the list.
+const storedOutside = (kind, id, current) => editorKinds.includes(kind) && current[kind] === id
+
 // For a project file: parts with their data, except the current ones, which the file keeps in its
 // adapter, features and trace fields. encode(kind, data) turns stored data into file form.
 export function encodeLibrary(library, encode = (kind, data) => data) {
   return {
     parts: library.parts.map((part) => ({
       id: part.id, name: part.name, kind: part.kind,
-      data: library.current[part.kind] === part.id ? null : encode(part.kind, part.data),
+      data: storedOutside(part.kind, part.id, library.current) ? null : encode(part.kind, part.data),
     })),
     current: library.current, active: library.active, mounted: library.mounted,
   }
@@ -163,10 +176,10 @@ export function decodeLibrary(value, decode) {
     if (!partKinds.includes(part.kind)) fail('Unknown part kind.')
     let name
     try { name = checkName(part.name) } catch (error) { fail(error.message) }
-    const isCurrent = current[part.kind] === part.id
-    if (isCurrent !== (part.data === null)) fail('Only the current part of each kind is stored outside the list.')
+    const outside = storedOutside(part.kind, part.id, current)
+    if (outside !== (part.data === null)) fail('Only the current part of each kind is stored outside the list.')
     let data = null
-    if (!isCurrent) {
+    if (!outside) {
       try { data = decode(part.kind, part.data) } catch (error) { fail(name + ': ' + error.message) }
     }
     return { id: part.id, name, kind: part.kind, data }

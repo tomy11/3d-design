@@ -127,10 +127,11 @@ fn save_with_dialog(
 // like a STEP file; GLB must start with the glTF binary magic.
 const GLB_LIMIT: usize = 200 * 1024 * 1024;
 const SCRIPT_LIMIT: usize = 1024 * 1024;
-const EXPORT_STEMS: [&str; 7] = [
+const EXPORT_STEMS: [&str; 8] = [
     "flange-adapter",
     "traced-part",
     "feature-part",
+    "step-part",
     "universal-robots-ur10e",
     "ur10e-pick-and-place",
     "concept-joint-drive",

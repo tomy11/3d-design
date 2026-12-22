@@ -42,7 +42,8 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
   toolAxes.visible = false
   const scene = new T.Scene()
   scene.background = new T.Color('#151b25')
-  scene.fog = new T.Fog('#151b25', 3.1, 10)
+  const fog = new T.Fog('#151b25', 3.1, 10)
+  scene.fog = fog
   const renderer = new T.WebGLRenderer({ antialias: true, alpha: false })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75))
   renderer.shadowMap.enabled = true
@@ -496,6 +497,9 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
     if (cadSource === 'feature' || displayedCadSource === 'feature') {
       nodes.push({ id: 'feature-part', name: 'Feature part', parent_id: null, kind: 'feature_body', visible: hasSolid && displayedCadSource === 'feature' })
     }
+    if (cadSource === 'step' || displayedCadSource === 'step') {
+      nodes.push({ id: 'step-part', name: 'STEP part', parent_id: null, kind: 'imported_body', visible: hasSolid && displayedCadSource === 'step' })
+    }
     if (reference.geometry.attributes.position?.count) {
       nodes.push({
         id: 'reference-mesh', name: 'Reference mesh', parent_id: null, kind: 'reference_mesh', visible: reference.visible,
@@ -781,6 +785,8 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       dirty = true
       const servicing = next === 'service'
       plant.visible = next !== 'cad'
+      // A large imported part is looked at from far enough away to fade into the fog.
+      scene.fog = next === 'cad' ? null : fog
       adapter.visible = next === 'cad'
       reference.visible = referenceWanted && next === 'cad'
       fittingAdapter = true

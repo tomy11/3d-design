@@ -500,3 +500,8 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 .parts-rename { position: absolute; left: 58px; right: 6px; top: 7px; height: 22px; padding: 0 6px; font-size: 12.5px; background: #12161e; border: 1px solid var(--accent); border-radius: 4px; color: #eef2fb; outline: 0; }
 .parts-empty { padding: 10px 6px; font-size: 12px; color: #8e9ab3; }
 @media (hover: none) { .parts-actions { display: flex; position: static; justify-content: flex-end; background: transparent; } }
+
+.step-facts { display: grid; gap: 6px; margin: 0; font-size: 12.5px; }
+.step-facts > div { display: flex; justify-content: space-between; gap: 12px; }
+.step-facts dt { color: #9aa6bf; white-space: nowrap; }
+.step-facts dd { margin: 0; min-width: 0; text-align: right; overflow-wrap: anywhere; }

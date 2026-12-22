@@ -4,10 +4,10 @@ import { addPart, changedKinds, checkName, decodeLibrary, defaultLibrary, encode
 
 const live = (kind) => ({ live: kind })
 
-test('a new project has one part of each kind, with the adapter active and mounted', () => {
+test('a new project has one part for each editor, with the adapter active and mounted', () => {
   const library = defaultLibrary()
   assert.deepEqual(library.parts.map((part) => [part.id, part.kind]), [['flange-adapter', 'adapter'], ['feature-part', 'feature'], ['traced-part', 'trace']])
-  assert.deepEqual(library.current, { adapter: 'flange-adapter', feature: 'feature-part', trace: 'traced-part' })
+  assert.deepEqual(library.current, { adapter: 'flange-adapter', feature: 'feature-part', trace: 'traced-part', step: null })
   assert.equal(library.active, 'flange-adapter')
   assert.equal(library.mounted, 'flange-adapter')
 })
