@@ -16,10 +16,10 @@ function workbench() {
     joints, teachEnd: 120,
     read: () => ({ ...state, poseCount: state.taught.length, canUndo: state.undo.length > 0, canRedo: state.redo.length > 0 }),
     effects: {
-      script: () => ({ script: 'def p():\nend\n', moves: state.taught.length - 1, cycle_s: 1, warnings: [] }),
+      script: () => ({ script: 'def p():\nend\n', moves: state.taught.length - 1, cycle_s: 1, collision_check: { status: 'clear', count: 0, ranges: [] }, warnings: [] }),
       writeScript: async (script, revision) => ({ path: '/exports/ur10e-taught-program-r' + revision + '.script', bytes: script.length }),
       setPose(angles) { record({ label: 'joint angles', before: { pose: state.pose, workspace: state.workspace }, after: { pose: angles, workspace: 'teach' } }); state.pose = angles; state.workspace = 'teach'; state.frame = 0 },
-      savePose(frame, motion) { const before = state.taught; state.taught = saveKeyframe(before, { frame, angles: state.pose, motion }); state.frame = frame; record({ label: 'taught pose', before: { taught: before }, after: { taught: state.taught } }) },
+      savePose(frame, motion) { if (state.full) return null; const before = state.taught; state.taught = saveKeyframe(before, { frame, angles: state.pose, motion }); state.frame = frame; record({ label: 'taught pose', before: { taught: before }, after: { taught: state.taught } }); return frame },
       undo() { const change = state.undo.pop(); state.redo.push(change); Object.assign(state, change.before); state.revision++; return change.label },
       redo() { const change = state.redo.pop(); state.undo.push(change); Object.assign(state, change.after); state.revision++; return change.label },
       tcpAt: (angles) => ({ position: [angles[0], 0, 0], rotation: [0, 0, 0] }),
@@ -168,6 +168,14 @@ test('set_keyframe_motion can set a move speed, which retimes the poses after it
   assert.throws(() => commands.set_keyframe_motion({ expected_revision: timed.revision, frame: 180 }), { code: 'INVALID_MOTION' })
 })
 
+test('save_pose reports an error when the program would run too long, saving nothing', () => {
+  const { state, commands } = workbench()
+  const { revision } = commands.set_joint_angles({ expected_revision: 4, angles: { J1: 10 } })
+  state.full = true
+  assert.throws(() => commands.save_pose({ expected_revision: revision, frame: 30 }), { code: 'PROGRAM_TOO_LONG', revision })
+  assert.deepEqual([state.taught, state.revision], [[], revision])
+})
+
 test('set_keyframe_motion applies motion and speed as one edit, or changes nothing', () => {
   const { state, commands } = workbench()
   state.taught = [{ frame: 0, angles: [0, 0, 0, 0, 0, 0] }, { frame: 30, angles: [90, 0, 0, 0, 0, 0] }]
@@ -201,6 +209,6 @@ test('export_urscript needs two poses and writes the script for the revision rea
   await assert.rejects(commands.export_urscript({ expected_revision: 3 }), (error) => error.code === 'REVISION_CONFLICT')
   state.taught = [{ frame: 0, angles: [0, 0, 0, 0, 0, 0] }, { frame: 30, angles: [10, 0, 0, 0, 0, 0] }]
   const written = await commands.export_urscript({ expected_revision: 4 })
-  assert.deepEqual({ ...written, script: undefined }, { revision: 4, path: '/exports/ur10e-taught-program-r4.script', bytes: 13, moves: 1, cycle_s: 1, warnings: [], script: undefined })
+  assert.deepEqual({ ...written, script: undefined }, { revision: 4, path: '/exports/ur10e-taught-program-r4.script', bytes: 13, moves: 1, cycle_s: 1, collision_check: { status: 'clear', count: 0, ranges: [] }, warnings: [], script: undefined })
   assert.equal(written.script, 'def p():\nend\n')
 })

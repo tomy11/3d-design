@@ -33,7 +33,7 @@ const sampler = (list) => (frame) => {
 const sample = sampler(keys)
 
 test('taughtUrscript writes one timed move per pose, linear moves as movel', () => {
-  const { script, moves, cycle_s, warnings } = taughtUrscript({ keys, fps: 30, tcpAt, sample, exported: new Date('2026-12-01T00:00:00Z') })
+  const { script, moves, cycle_s, warnings } = taughtUrscript({ keys, fps: 30, tcpAt, sample, clearance: { hits: [] }, exported: new Date('2026-12-01T00:00:00Z') })
   assert.equal(moves, 3)
   assert.equal(cycle_s, 4.5)
   assert.deepEqual(warnings, [])
@@ -50,7 +50,7 @@ test('taughtUrscript writes one timed move per pose, linear moves as movel', () 
 })
 
 test('a linear move whose line failed is exported as the joint move it plays as', () => {
-  const { script, warnings } = taughtUrscript({ keys, segments: [{ to: 105, status: 'linear' }, { to: 135, status: 'flip' }], fps: 30, tcpAt, sample })
+  const { script, warnings } = taughtUrscript({ keys, segments: [{ to: 105, status: 'linear' }, { to: 135, status: 'flip' }], fps: 30, tcpAt, sample, clearance: { hits: [] } })
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /frame 135 turns the arm into another configuration/)
   assert.match(script, /frame 135 \(4\.50 s\): joint move/)
@@ -67,16 +67,28 @@ test('a move faster than the arm can turn is exported with a warning and the tim
   // The easing peaks at 1.5 times the average speed.
   assert.equal(peak.joint, 'J1')
   assert.ok(peak.speed > 149 && peak.speed <= 150)
-  const { script, warnings } = taughtUrscript({ keys: fast, fps: 30, tcpAt, sample: sampler(fast) })
+  const { script, warnings } = taughtUrscript({ keys: fast, fps: 30, tcpAt, sample: sampler(fast), clearance: { hits: [] } })
   assert.deepEqual(warnings, ['The move into frame 30 reaches 150 deg/s on J1, over the UR10e limit of 120 deg/s. Give it at least 1.3 s.'])
   assert.match(script, /# WARNING: this move reaches 150 deg\/s on J1/)
   // The same turn on a wrist joint is within its higher limit.
   const wrist = [{ frame: 0, angles: [0, 0, 0, 0, 0, 0] }, { frame: 30, angles: [0, 0, 0, 0, 0, 100] }]
-  assert.deepEqual(taughtUrscript({ keys: wrist, fps: 30, tcpAt, sample: sampler(wrist) }).warnings, [])
+  assert.deepEqual(taughtUrscript({ keys: wrist, fps: 30, tcpAt, sample: sampler(wrist), clearance: { hits: [] } }).warnings, [])
 })
 
 test('collisions found in the program are written into the result and the file', () => {
-  const { script, warnings } = taughtUrscript({ keys, fps: 30, tcpAt, sample, collisions: [{ from: 30, to: 45, what: 'Wrist 1', with: 'Floor' }] })
+  const { script, warnings, collision_check } = taughtUrscript({ keys, fps: 30, tcpAt, sample, clearance: { hits: [{ from: 30, to: 45, what: 'Wrist 1', with: 'Floor' }] } })
+  assert.deepEqual(collision_check, { status: 'collisions', count: 1, ranges: [{ what: 'Wrist 1', with: 'Floor', from_s: 1, to_s: 1.5 }] })
   assert.deepEqual(warnings, ['Wrist 1 hits Floor from 1.00 s to 1.50 s.'])
   assert.match(script, /# WARNING: Wrist 1 hits Floor from 1\.00 s to 1\.50 s\./)
+})
+
+test('an export says whether the collision check passed or could not run', () => {
+  const clear = taughtUrscript({ keys, fps: 30, tcpAt, sample, clearance: { hits: [] } })
+  assert.deepEqual([clear.collision_check, clear.warnings], [{ status: 'clear', count: 0, ranges: [] }, []])
+  assert.match(clear.script, /# Assembly Lab found no collisions/)
+  const failed = taughtUrscript({ keys, fps: 30, tcpAt, sample, clearance: { error: 'Broken\nmesh.' } })
+  assert.deepEqual(failed.collision_check, { status: 'unavailable', count: 0, ranges: [], reason: 'Broken\nmesh.' })
+  assert.match(failed.script, /# WARNING: The program was not checked for collisions\. Broken mesh\.\n/)
+  assert.doesNotMatch(failed.script, /found no collisions/)
+  assert.equal(taughtUrscript({ keys, fps: 30, tcpAt, sample }).collision_check.status, 'unavailable')
 })

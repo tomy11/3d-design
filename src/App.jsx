@@ -640,8 +640,19 @@ export default function App() {
     const keys = taughtRef.current
     return taughtUrscript({
       keys, segments: linearMotion(keys)?.segments ?? [], fps,
-      tcpAt: (angles) => viewport.current.tcpAt(angles), sample: (at) => sampleKeys(keys, at), collisions: teachCollisions(keys) ?? [],
+      tcpAt: (angles) => viewport.current.tcpAt(angles), sample: (at) => sampleKeys(keys, at), clearance: exportClearance(keys),
     })
+  }
+
+  // The collision check that goes with an export, from the button and MCP alike. A check that fails is
+  // reported in the export rather than stopping it.
+  function exportClearance(keys) {
+    try {
+      const hits = teachCollisions(keys)
+      return hits ? { hits } : { error: 'The viewport is not ready.' }
+    } catch (failure) {
+      return { error: failure?.message ?? String(failure) }
+    }
   }
 
   async function exportScript() {
@@ -649,6 +660,7 @@ export default function App() {
       const program = taughtScript()
       if (await saveScript(program.script)) {
         setNotice('Exported a URScript program with ' + program.moves + (program.moves === 1 ? ' move' : ' moves') + '.' +
+          (program.collision_check.status === 'clear' ? ' No collisions found.' : '') +
           (program.warnings.length ? ' ' + program.warnings[0] : '') +
           (program.warnings.length > 1 ? ' ' + (program.warnings.length - 1) + ' more in the file.' : ''))
       }

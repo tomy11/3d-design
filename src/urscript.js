@@ -52,10 +52,12 @@ export function peakJointSpeed(sample, from, to, fps) {
 //   move in the workbench, and is written as one.
 // tcpAt(angles) -> { position mm, rotation ° } of tool0 in the controller's base frame, for the comments.
 // sample(frame) -> the angles the workbench plays at a frame, to check joint speeds.
-// collisions: [{ from, to, what, with }] found over the program, in frames.
+// clearance: the program's collision check, { hits: [{ from, to, what, with }] } in frames, or { error }
+//   when it could not be checked.
 // Moves too fast for the arm and collisions are still written, with a warning in the result and the file.
-// Returns { script, moves, cycle_s, warnings }. Throws when there are fewer than two poses.
-export function taughtUrscript({ keys, segments = [], fps, tcpAt, sample, collisions = [], exported = new Date(), name = 'assembly_lab_program' }) {
+// Returns { script, moves, cycle_s, collision_check, warnings }, where collision_check is { status, count,
+//   ranges: [{ what, with, from_s, to_s }], reason? } and status is 'clear', 'collisions' or 'unavailable'. Throws when there are fewer than two poses.
+export function taughtUrscript({ keys, segments = [], fps, tcpAt, sample, clearance = { error: 'It was not run.' }, exported = new Date(), name = 'assembly_lab_program' }) {
   if (keys.length < 2) throw new Error('Save at least two poses to export a program.')
   const failed = new Map(segments.filter((segment) => segment.status !== 'linear').map((segment) => [segment.to, segment.status]))
   const cycle = (keys.at(-1).frame - keys[0].frame) / fps
@@ -65,7 +67,12 @@ export function taughtUrscript({ keys, segments = [], fps, tcpAt, sample, collis
     const { position, rotation } = tcpAt(key.angles)
     return 'p' + vector([...position.map((value) => value / 1000), ...rotationVector(rotation)], 5)
   }
-  const hits = collisions.map((hit) => hit.what + ' hits ' + hit.with + ' from ' + fixed(hit.from / fps, 2) + ' s to ' + fixed(hit.to / fps, 2) + ' s.')
+  const ranges = (clearance.hits ?? []).map((hit) => ({ what: hit.what, with: hit.with, from_s: Math.round(hit.from / fps * 1000) / 1000, to_s: Math.round(hit.to / fps * 1000) / 1000 }))
+  const collision_check = {
+    status: !clearance.hits ? 'unavailable' : ranges.length ? 'collisions' : 'clear', count: ranges.length, ranges,
+    ...(!clearance.hits && { reason: clearance.error }),
+  }
+  const hits = !clearance.hits ? ['The program was not checked for collisions. ' + clearance.error] : clearance.hits.map((hit) => hit.what + ' hits ' + hit.with + ' from ' + fixed(hit.from / fps, 2) + ' s to ' + fixed(hit.to / fps, 2) + ' s.')
   warnings.push(...hits)
   const lines = [
     'def ' + name + '():',
@@ -76,7 +83,9 @@ export function taughtUrscript({ keys, segments = [], fps, tcpAt, sample, collis
     '  # Each move takes the time it took in Assembly Lab (t=) and stops at its pose.',
     '  # Run it in URSim, or at a low speed slider, before full speed. Set the payload in the installation.',
     '  # To run it in PolyScope, add a Script node in File mode with this file, then call ' + name + '().',
-    ...hits.map((hit) => '  # WARNING: ' + hit),
+    // One line each, so no message can run on into the program.
+    ...hits.map((hit) => '  # WARNING: ' + hit.replace(/\s+/g, ' ')),
+    ...(collision_check.status === 'clear' ? ['  # Assembly Lab found no collisions of the arm with itself or the floor, from pose 1 on.'] : []),
     '',
     '  # Linear moves were planned for the tool flange (tool0).',
     '  set_tcp(p[0, 0, 0, 0, 0, 0])',
@@ -109,5 +118,5 @@ export function taughtUrscript({ keys, segments = [], fps, tcpAt, sample, collis
     lines.push('  ' + (kind === 'linear' ? 'movel' : 'movej') + '(' + joints(key) + ', t=' + fixed(seconds, 3) + ')')
   })
   lines.push('end', '')
-  return { script: lines.join('\n'), moves: keys.length - 1, cycle_s: Math.round(cycle * 1000) / 1000, warnings }
+  return { script: lines.join('\n'), moves: keys.length - 1, cycle_s: Math.round(cycle * 1000) / 1000, collision_check, warnings }
 }

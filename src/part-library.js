@@ -17,6 +17,9 @@ export const kindLabels = { adapter: 'Flange adapter', feature: 'Part steps', tr
 export const legacyIds = { adapter: 'flange-adapter', feature: 'feature-part', trace: 'traced-part' }
 const defaultNames = { adapter: 'Flange adapter', feature: 'Feature part', trace: 'Traced part' }
 export const nameLimit = 60
+// The most parts a project holds. Adding, copying and opening a file all use it, so a project that can
+// be made can be opened again.
+export const partLimit = 200
 
 export function defaultLibrary() {
   return {
@@ -93,6 +96,7 @@ export function openPart(library, id) {
 // Adds a part and opens it. data is required; the name is made free when not given.
 export function addPart(library, { kind, name, data }) {
   if (!partKinds.includes(kind)) throw new Error('kind must be adapter, feature or trace.')
+  if (library.parts.length >= partLimit) throw new Error('A project holds at most ' + partLimit + ' parts. Delete one to add another.')
   const id = nextPartId(library.parts)
   const part = { id, name: name === undefined ? freeName(library.parts, defaultNames[kind]) : checkName(name), kind, data }
   return openPart({ ...library, parts: [...library.parts, part] }, id)
@@ -145,7 +149,7 @@ export function encodeLibrary(library, encode = (kind, data) => data) {
 export function decodeLibrary(value, decode) {
   if (value === undefined) return defaultLibrary()
   const fail = (message) => { throw new Error('Invalid part list. ' + message) }
-  if (!value || !Array.isArray(value.parts) || !value.parts.length || value.parts.length > 200) fail('A project needs 1 to 200 parts.')
+  if (!value || !Array.isArray(value.parts) || !value.parts.length || value.parts.length > partLimit) fail('A project needs 1 to ' + partLimit + ' parts.')
   const ids = new Set()
   const current = {}
   for (const kind of partKinds) {

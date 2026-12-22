@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createLibraryCommands } from '../src/library-commands.js'
-import { addPart, defaultLibrary, openPart, removePart, renamePart } from '../src/part-library.js'
+import { addPart, decodeLibrary, defaultLibrary, encodeLibrary, openPart, partLimit, removePart, renamePart } from '../src/part-library.js'
 
 function workbench() {
   const state = { revision: 3, library: defaultLibrary(), busy: false, previewing: false }
@@ -67,4 +67,17 @@ test('edits wait for previews and rebuilds', () => {
   state.previewing = false
   state.busy = true
   assert.throws(() => commands.rename_part({ expected_revision: 3, id: 'feature-part', name: 'X' }), code('WORKBENCH_BUSY'))
+})
+
+test('parts can be added up to the limit a project file can hold, and no further', () => {
+  const { state, commands } = workbench()
+  while (state.library.parts.length < partLimit) commands.create_part({ expected_revision: state.revision, kind: 'adapter' })
+  const { library, revision } = state
+  assert.equal(decodeLibrary(encodeLibrary({ ...library, parts: library.parts.map((part) => ({ ...part, data: part.data ?? {} })) }), (kind, data) => data).parts.length, partLimit)
+  assert.throws(() => commands.create_part({ expected_revision: revision, kind: 'adapter' }), code('TOO_MANY_PARTS'))
+  assert.throws(() => commands.create_part({ expected_revision: revision, copy_of: 'flange-adapter' }), code('TOO_MANY_PARTS'))
+  assert.throws(() => addPart(library, { kind: 'adapter', data: {} }), /at most 200 parts/)
+  assert.deepEqual([state.library, state.revision], [library, revision])
+  commands.delete_part({ expected_revision: revision, id: 'part-1' })
+  assert.equal(commands.create_part({ expected_revision: state.revision, kind: 'adapter' }).parts.length, partLimit)
 })

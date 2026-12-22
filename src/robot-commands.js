@@ -16,7 +16,7 @@ const round = (value) => Math.round(value * 1000) / 1000
 
 // joints: [{ joint: 'J1', limit }]. teachEnd: the last frame of the taught timeline.
 // read() returns { revision, workspace, frame, pose, poseCount, taught, teachLength, canUndo, canRedo, busy }.
-// effects: { setPose(angles), savePose(frame, motion) -> landed frame | null, 
+// effects: { setPose(angles), savePose(frame, motion) -> landed frame, or null with nothing saved when the program would run too long, 
 //   setMove(frame, { motion?, speed? }) -> { error } with nothing changed, or { segment } (the solved linear move or null) as one Undo step,
 //   setLength(frames) -> error | null, timings() -> moveTimings,
 //   undo(), redo(), tcpAt(angles) }; undo and redo
@@ -78,7 +78,8 @@ export function createRobotCommands({ joints, teachEnd, read, effects }) {
     if (motion !== undefined && !['joint', 'linear'].includes(motion)) throw fail('INVALID_MOTION', 'motion must be joint or linear.')
     if (state.busy) throw fail('WORKBENCH_BUSY', 'The workbench is rebuilding. Retry in a moment.')
     const angles = [...state.pose]
-    const landed = effects.savePose(at, motion) ?? at
+    const landed = effects.savePose(at, motion)
+    if (landed === null) throw fail('PROGRAM_TOO_LONG', 'With its speeds the program would run past the longest length, so the pose was not saved. Raise the speeds or remove poses.')
     const after = read()
     const saved = after.taught.find((key) => key.frame === landed)
     return { revision: after.revision, frame: landed, motion: saved?.motion ?? 'joint', pose_count: after.poseCount, joints: names.map((joint, index) => ({ id: joint, angle_deg: angles[index] })) }
@@ -137,7 +138,7 @@ export function createRobotCommands({ joints, teachEnd, read, effects }) {
   }
 
   // Writes the taught program as a URScript file into the export folder. effects.script() returns
-  // { script, moves, cycle_s, warnings } or throws when there are too few poses;
+  // { script, moves, cycle_s, collision_check, warnings } or throws when there are too few poses;
   // effects.writeScript(script, revision) returns { path, bytes }.
   async function export_urscript({ expected_revision } = {}) {
     checkRevision(expected_revision)
@@ -145,7 +146,7 @@ export function createRobotCommands({ joints, teachEnd, read, effects }) {
     if (taught.length < 2) throw fail('NOT_ENOUGH_POSES', 'Save at least two poses in Teach mode to export a program.')
     const program = effects.script()
     const saved = await effects.writeScript(program.script, revision)
-    return { revision, path: saved.path, bytes: saved.bytes, moves: program.moves, cycle_s: program.cycle_s, warnings: program.warnings, script: program.script }
+    return { revision, path: saved.path, bytes: saved.bytes, moves: program.moves, cycle_s: program.cycle_s, collision_check: program.collision_check, warnings: program.warnings, script: program.script }
   }
 
   return {
