@@ -243,13 +243,24 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
   const tcpHelper = tcpHandle.getHelper()
   tcpHelper.visible = false
   tcpHandle.enabled = false
+  tcpHandle.setSpace('local')
   scene.add(tcpHelper)
   let tcpReachable = true
   let tcpDrag = 0
+  // The drag target sits at the TCP, turned like the frame whose axes the handle shows. The handle
+  // always works in the target's own axes; tcpTurn is the tool's rotation as seen from the target.
+  let tcpFrame = 'base'
+  const tcpTurn = new T.Quaternion()
   function syncTcpTarget() {
     robot.tool.updateWorldMatrix(true, false)
     robot.tool.matrixWorld.decompose(tcpTarget.position, tcpTarget.quaternion, tcpTarget.scale)
     tcpTarget.scale.set(1, 1, 1)
+    tcpTurn.identity()
+    if (tcpFrame === 'base') {
+      const tool = tcpTarget.quaternion.clone()
+      robot.base.getWorldQuaternion(tcpTarget.quaternion)
+      tcpTurn.copy(tcpTarget.quaternion).invert().multiply(tool)
+    }
   }
   tcpHandle.addEventListener('dragging-changed', (event) => {
     orbit.enabled = !event.value
@@ -269,6 +280,7 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
     robot.base.updateWorldMatrix(true, false)
     tcpTarget.updateMatrixWorld()
     const baseTarget = new T.Matrix4().copy(robot.base.matrixWorld).invert().multiply(tcpTarget.matrixWorld)
+      .multiply(new T.Matrix4().makeRotationFromQuaternion(tcpTurn))
     const result = solveTcp(start, baseTarget)
     tcpReachable = result.converged
     if (!result.converged) return
@@ -804,14 +816,14 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       toolAxes.visible = visible && (workspace === 'teach' || workspace === 'pick')
       dirty = true
     },
-    // mode is 'translate', 'rotate' or null to hide; space is 'world' (base axes) or 'local' (tool axes).
-    setTcpHandle(mode, space = 'world') {
+    // mode is 'translate', 'rotate' or null to hide; frame is whose axes it shows: 'base' or 'tool'.
+    setTcpHandle(mode, frame = 'base') {
       const shown = Boolean(mode) && workspace === 'teach'
       tcpHandle.enabled = tcpHelper.visible = shown
       // A hidden handle must not keep the axis it was last hovered on.
       if (!shown) tcpHandle.axis = null
       if (mode) tcpHandle.setMode(mode)
-      tcpHandle.setSpace(space)
+      tcpFrame = frame
       if (shown) syncTcpTarget()
       dirty = true
     },

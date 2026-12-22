@@ -627,14 +627,19 @@ export default function App() {
   // The taught program as URScript (see urscript.js).
   function taughtScript() {
     const keys = taughtRef.current
-    return taughtUrscript({ keys, segments: linearMotion(keys)?.segments ?? [], fps, tcpAt: (angles) => viewport.current.tcpAt(angles) })
+    return taughtUrscript({
+      keys, segments: linearMotion(keys)?.segments ?? [], fps,
+      tcpAt: (angles) => viewport.current.tcpAt(angles), sample: (at) => sampleKeys(keys, at), collisions: teachCollisions(keys) ?? [],
+    })
   }
 
   async function exportScript() {
     try {
       const program = taughtScript()
       if (await saveScript(program.script)) {
-        setNotice('Exported a URScript program with ' + program.moves + (program.moves === 1 ? ' move' : ' moves') + (program.warnings.length ? '. ' + program.warnings[0] : '.'))
+        setNotice('Exported a URScript program with ' + program.moves + (program.moves === 1 ? ' move' : ' moves') + '.' +
+          (program.warnings.length ? ' ' + program.warnings[0] : '') +
+          (program.warnings.length > 1 ? ' ' + (program.warnings.length - 1) + ' more in the file.' : ''))
       }
     } catch (failure) {
       setNotice(failure?.message ?? String(failure))
@@ -1224,7 +1229,7 @@ export default function App() {
   useEffect(() => { viewport.current?.setGrid(grid) }, [ready, grid])
   useEffect(() => { viewport.current?.setToolAxes(showAxes) }, [ready, showAxes])
   useEffect(() => {
-    viewport.current?.setTcpHandle(workspace === 'teach' && !preview ? tcpControl.handle : null, tcpControl.frame === 'tool' ? 'local' : 'world')
+    viewport.current?.setTcpHandle(workspace === 'teach' && !preview ? tcpControl.handle : null, tcpControl.frame)
   }, [ready, workspace, tcpControl, preview])
   useEffect(() => {
     if (workspace === 'inspect') viewport.current?.setExplosion(explosion, false)

@@ -653,7 +653,7 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Export the taught program in Teach mode as a URScript program for the UR10e into ~/Documents/Assembly Lab Exports. Each pose is sent as joint positions: movej for joint moves and movel for linear moves, each taking the time it takes in the workbench (t=) and stopping at its pose, after set_tcp to the tool flange and a slow movej to the first pose. A linear move whose line failed is written as the joint move it plays as, with a warning. Returns the file path, its size, the number of moves, the cycle time, any warnings and the script text. Needs at least two poses. Check it in URSim before running it on a robot.",
+        description = "Export the taught program in Teach mode as a URScript program for the UR10e into ~/Documents/Assembly Lab Exports. Each pose is sent as joint positions: movej for joint moves and movel for linear moves, each taking the time it takes in the workbench (t=) and stopping at its pose, after set_tcp to the tool flange and a slow movej to the first pose. A linear move whose line failed is written as the joint move it plays as, with a warning. Moves that turn a joint faster than the UR10e can, and collisions of the arm with itself or the floor, are also exported with a warning: read the warnings before using the file. Returns the file path, its size, the number of moves, the cycle time, any warnings and the script text. Needs at least two poses. Check it in URSim before running it on a robot.",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
     )]
     async fn export_urscript(&self, Parameters(args): Parameters<HistoryArgs>) -> CallToolResult {
