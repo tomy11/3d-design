@@ -56,7 +56,7 @@ export function SceneTree({ nodes, level = 0, selected, expanded, hidden, visibl
   )
 }
 
-function NumberField({ value, axis, name, onCommit }) {
+export function NumberField({ value, axis, name, onCommit }) {
   const [draft, setDraft] = useState(null)
   const canceled = useRef(false)
   const display = value.toFixed(2)

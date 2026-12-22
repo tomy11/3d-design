@@ -6,10 +6,11 @@ import { hierarchy, joints, keyframes, loadRobot, makeMotionClip } from './robot
 import { driveIndex, makeDrive } from './drive'
 import { loadGripper, makePickCell, pinchOffset } from './pick-cell'
 import { boxObstacle, checkClearance, nodeObstacle } from './clearance'
+import { meshesCross } from './mesh-collision'
 import { solvePose } from './ik'
 import { solveLinearMoves } from './motion'
 import { faceOf, fitMatrix, frameMatrix, pickTarget } from './flange-frame'
-import { builtExtent } from './hole-check'
+import { builtExtent, holeEndUnder } from './hole-check'
 import { createSketchOverlay } from './sketch-overlay'
 import modelNotice from '../public/models/ur10e-license.txt?raw'
 import gripperNotice from '../public/models/robotiq-license.txt?raw'
@@ -17,7 +18,7 @@ import gripperNotice from '../public/models/robotiq-license.txt?raw'
 const axes = ['x', 'y', 'z']
 const poses = { perspective: [2.05, 2.1, 6.1], top: [0, 1, 0.001], right: [1, 0, 0], front: [0, 0, 1] }
 
-export async function createViewport(element, { onSelect, onSelectDrive, onChange, onTransform, onMeasure, onOrbit, onTcpMove = () => {}, signal }) {
+export async function createViewport(element, { onSelect, onSelectDrive, onChange, onTransform, onMeasure, onOrbit, onTcpMove = () => {}, onSelectPlaced = () => {}, onPlace = () => {}, onHole = () => {}, signal }) {
   const [robot, gripper] = await Promise.all([loadRobot(), loadGripper()])
   signal.throwIfAborted()
   const { plant, objects, pivots, visuals } = robot
@@ -40,6 +41,8 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
   const pickCell = makePickCell(robot, gripper)
   const toolAxes = new T.AxesHelper(0.096)
   toolAxes.name = 'Tool frame indicator'
+  // Lines catch clicks from a metre away.
+  toolAxes.raycast = () => {}
   robot.tool.add(toolAxes)
   toolAxes.visible = false
   const scene = new T.Scene()
@@ -205,6 +208,43 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
     toolPart.material.emissive.set(on ? '#b3261e' : '#000000')
     dirty = true
   }
+  // CAD parts standing in the robot scene (see placed-parts.js), in the robot's base frame: id -> mesh.
+  const placedGroup = new T.Group()
+  placedGroup.name = 'Parts in the scene'
+  placedGroup.matrixAutoUpdate = false
+  scene.add(placedGroup)
+  const placed = new Map()
+  let placedStamp = 0
+  let selectedPlaced = null
+  let placedHits = []
+  // While a hole of a part in the scene is being picked, for the TCP to aim at.
+  let aiming = false
+  function syncPlaced() {
+    robot.base.updateWorldMatrix(true, false)
+    placedGroup.matrix.copy(robot.base.matrixWorld)
+    placedGroup.updateMatrixWorld(true)
+  }
+  function lookPlaced() {
+    for (const [id, mesh] of placed) mesh.material.emissive.set(placedHits.some((hit) => hit.with === mesh.name) ? '#8e2a1f' : id === selectedPlaced ? '#1d3a66' : '#000000')
+    dirty = true
+  }
+  const placedShown = () => workspace === 'inspect' || workspace === 'teach' || workspace === 'pick'
+  const solids = () => placedShown() ? [...placed.values()].map((mesh) => ({ name: mesh.name, mesh })) : []
+  // What a part in the scene can be run into by, the robot's own base included.
+  function placedMovers() {
+    const names = { base: 'Robot base', shoulder: 'Shoulder', upperarm: 'Upper arm', forearm: 'Forearm', wrist1: 'Wrist 1', wrist2: 'Wrist 2', wrist3: 'Tool flange' }
+    const meshes = (node) => {
+      const found = []
+      node.traverse((child) => { if (child.isMesh && !child.userData.hitArea) found.push(child) })
+      return found
+    }
+    return Object.entries(names).map(([id, label]) => ({ label, meshes: meshes(linkVisuals[id]) }))
+  }
+  function toolMovers() {
+    const gripperMeshes = []
+    pickCell.gripper.traverse((node) => { if (node.isMesh) gripperMeshes.push(node) })
+    return [{ label: 'Gripper', meshes: gripperMeshes }, ...(standoff > 0 ? [{ label: 'Mounted part', meshes: [toolPart] }] : [])]
+  }
   // An imported mesh shown see-through over the traced solid, for comparison.
   const reference = new T.Mesh(
     new T.BufferGeometry(),
@@ -318,6 +358,49 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
   tcpHandle.enabled = false
   tcpHandle.setSpace('local')
   scene.add(tcpHelper)
+  // A handle on a part in the scene. It sits at the part's middle, with the base frame's axes, and the
+  // part follows it.
+  const placedTarget = new T.Object3D()
+  scene.add(placedTarget)
+  const placedHandle = new TransformControls(camera, renderer.domElement)
+  placedHandle.setSize(0.75)
+  placedHandle.setSpace('local')
+  placedHandle.attach(placedTarget)
+  const placedHelper = placedHandle.getHelper()
+  scene.add(placedHelper)
+  let placedMode = null
+  const placedOffset = new T.Matrix4()
+  function syncPlacedHandle() {
+    const mesh = placed.get(selectedPlaced)
+    const shown = Boolean(mesh && placedMode && placedShown())
+    placedHandle.enabled = placedHelper.visible = shown
+    if (!shown) {
+      placedHandle.axis = null
+      return
+    }
+    placedHandle.setMode(placedMode)
+    syncPlaced()
+    placedGroup.matrixWorld.decompose(placedTarget.position, placedTarget.quaternion, placedTarget.scale)
+    placedTarget.position.copy(mesh.geometry.boundingSphere.center).applyMatrix4(mesh.matrixWorld)
+    placedTarget.updateMatrixWorld()
+    placedOffset.copy(placedTarget.matrixWorld).invert().multiply(mesh.matrixWorld)
+  }
+  placedHandle.addEventListener('change', () => { dirty = true })
+  placedHandle.addEventListener('objectChange', () => {
+    const mesh = placed.get(selectedPlaced)
+    if (!mesh) return
+    placedTarget.updateMatrixWorld()
+    new T.Matrix4().copy(placedGroup.matrixWorld).invert().multiply(placedTarget.matrixWorld).multiply(placedOffset).decompose(mesh.position, mesh.quaternion, mesh.scale)
+    mesh.scale.setScalar(1)
+    dirty = true
+  })
+  placedHandle.addEventListener('dragging-changed', (event) => {
+    orbit.enabled = !event.value
+    const mesh = placed.get(selectedPlaced)
+    if (event.value || !mesh) return
+    const euler = new T.Euler().setFromQuaternion(mesh.quaternion, 'ZYX')
+    onPlace(selectedPlaced, { position: mesh.position.toArray().map((value) => value * 1000), rotation: [euler.x, euler.y, euler.z].map(T.MathUtils.radToDeg) })
+  })
   let tcpReachable = true
   let tcpDrag = 0
   // The drag target sits at the TCP, turned like the frame whose axes the handle shows. The handle
@@ -462,7 +545,7 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
   }
 
   function focus() {
-    const target = workspace === 'cad' ? adapter : workspace === 'service'
+    const target = placedShown() && placed.has(selectedPlaced) ? placed.get(selectedPlaced) : workspace === 'cad' ? adapter : workspace === 'service'
       ? (drive.nodes[servicePart] ?? drive.root)
       : (linkVisuals[selected] ?? objects[selected])
     const direction = camera.position.clone().sub(orbit.target).normalize()
@@ -584,6 +667,10 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       )
       if (standoff > 0) nodes.push({ id: 'mounted-part', name: 'Mounted CAD part', parent_id: 'wrist3', kind: 'tool_part', visible: effectivelyVisible(toolPart), height_mm: standoff * 1000 })
     }
+    if (placedShown()) for (const [id, { name, userData: { placement } }] of placed) {
+      nodes.push({ id: 'placed-' + id, name, parent_id: null, kind: 'placed_part', part_id: id, visible: true,
+        reference_frame: 'robot_base', position_mm: placement.position, rotation_deg: placement.rotation, euler_order: 'ZYX' })
+    }
     if (workspace === 'service') {
       nodes.push({ id: 'concept-drive', name: 'Concept joint drive', parent_id: joints[lastServiceJoint]?.id ?? 'robot', kind: 'concept_assembly', visible: effectivelyVisible(drive.root) })
       for (const { id, name, parents, children } of Object.values(driveIndex)) {
@@ -662,7 +749,7 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
   let pointerDown
   function begin(event) {
     if (event.button !== 0) return
-    pointerDown = { x: event.clientX, y: event.clientY, gizmo: gizmo.dragging || (tcpHandle.enabled && (tcpHandle.dragging || tcpHandle.axis !== null)) }
+    pointerDown = { x: event.clientX, y: event.clientY, gizmo: gizmo.dragging || (tcpHandle.enabled && (tcpHandle.dragging || tcpHandle.axis !== null)) || (placedHandle.enabled && (placedHandle.dragging || placedHandle.axis !== null)) }
   }
   function pick(event) {
     const start = pointerDown
@@ -681,21 +768,47 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       return
     }
     raycaster.setFromCamera(pointer, camera)
-    const intersections = (object) => raycaster.intersectObject(object).find(({ object: hit, point }) =>
+    if (aiming && workspace === 'teach') {
+      const hit = raycaster.intersectObjects([plant, placedGroup]).find(({ object, point }) =>
+        effectivelyVisible(object) && !object.userData.hitArea && (!renderer.clippingPlanes.length || sectionPlane.distanceToPoint(point) >= -0.000001))
+      let best = null
+      for (const mesh of placed.values()) {
+        const { source, turn } = mesh.userData
+        if (!source.faces || (hit && hit.object !== mesh && !hit.object.userData.placed)) continue
+        // From the part's own millimetres, as its faces are given, into the base frame's metres.
+        const local = new T.Matrix4().compose(mesh.position, mesh.quaternion, mesh.scale)
+        if (turn) local.multiply(new T.Matrix4().makeRotationX(Math.PI / 2))
+        const world = new T.Matrix4().multiplyMatrices(placedGroup.matrixWorld, local)
+        const ray = raycaster.ray.clone().applyMatrix4(world.invert())
+        const end = holeEndUnder({
+          faces: source.faces, hit: hit?.object === mesh ? faceOf(source.faces, hit.faceIndex) : null, far: hit ? hit.distance * 1000 : Infinity,
+          ray: { origin: ray.origin.toArray().map((value) => value * 1000), direction: ray.direction.toArray() },
+        })
+        if (end && (!best || hit?.object === mesh)) best = {
+          radius: end.radius, point: new T.Vector3(...end.point).divideScalar(1000).applyMatrix4(local).multiplyScalar(1000).toArray(),
+          outward: new T.Vector3(...end.outward).transformDirection(local).toArray(),
+        }
+      }
+      onHole(best)
+      return
+    }
+    const intersections = (...objects) => raycaster.intersectObjects(objects).find(({ object: hit, point }) =>
       effectivelyVisible(hit) && (!measuring || !hit.userData.hitArea) && (!renderer.clippingPlanes.length || sectionPlane.distanceToPoint(point) >= -0.000001))
     if (measuring) {
-      const hit = intersections(workspace === 'cad' ? adapter : workspace === 'service' ? drive.root : plant)
+      const hit = intersections(workspace === 'cad' ? adapter : workspace === 'service' ? drive.root : plant, ...(placedShown() ? [placedGroup] : []))
       if (hit) markPoint(hit.point)
       return
     }
-    if (workspace === 'pick' || workspace === 'cad') return
+    if (workspace === 'cad') return
     if (workspace === 'service') {
       let object = intersections(drive.root)?.object
       while (object && !object.userData.drive) object = object.parent
       if (object) onSelectDrive(object.userData.drive)
       return
     }
-    const hit = intersections(plant)
+    const hit = intersections(plant, placedGroup)
+    onSelectPlaced(hit?.object.userData.placed ?? null)
+    if (workspace === 'pick' || hit?.object.userData.placed) return
     let object = hit?.object
     while (object && !object.userData.part) object = object.parent
     onSelect(object?.userData.part ?? null)
@@ -707,6 +820,7 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
     orbit.update()
     if (!dirty) return
     dirty = false
+    if (placed.size) syncPlaced()
     scene.updateMatrixWorld()
     updateOutline()
     renderer.render(scene, camera)
@@ -728,6 +842,14 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
     dirty = true
     if (explosion) robot.separate(explosion)
     onChange()
+  }
+
+  // The arm against the parts in the scene over a program. The robot's own links are tested elsewhere.
+  function runPlaced(frames, setFrame) {
+    const targets = solids()
+    if (!targets.length) return []
+    syncPlaced()
+    return checkClearance({ root: plant, movers: placedMovers(), obstacles: [], floorY: -Infinity, frames, setFrame, solids: targets })
   }
 
   return {
@@ -792,7 +914,93 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       return solveTcp(start, target)
     },
     sceneReadout,
-    clearMeasurement,
+    // Whether clicks in Teach mode pick a hole of a part in the scene; onHole gets it, or null for a miss.
+    aimAtHoles(on) {
+      aiming = on
+      renderer.domElement.style.cursor = on || measuring ? 'crosshair' : ''
+    },
+    // Joints that put the TCP distance mm out from a hole ({ point mm, outward }, base frame) on its axis,
+    // looking into it. Of the ways to turn about that axis, the one with the least joint motion is used.
+    aimTcp(start, { point, outward }, distance) {
+      const saved = pivots.map((joint) => T.MathUtils.radToDeg(joint.rotation.z))
+      robot.setAngles(start)
+      const now = new T.Quaternion().setFromRotationMatrix(tcpMatrix(toolReadout()))
+      robot.setAngles(saved)
+      const inward = new T.Vector3(...outward).negate()
+      const facing = new T.Quaternion().setFromUnitVectors(new T.Vector3(0, 0, 1).applyQuaternion(now), inward).multiply(now)
+      const at = new T.Vector3(...point).addScaledVector(inward, -distance).divideScalar(1000)
+      const change = ({ angles }) => Math.max(...angles.map((angle, index) => Math.abs(angle - start[index])))
+      const results = [0, 90, -90, 180].map((roll) => solveTcp(start, new T.Matrix4().compose(at,
+        new T.Quaternion().setFromAxisAngle(inward, T.MathUtils.degToRad(roll)).multiply(facing), new T.Vector3(1, 1, 1))))
+      return results.sort((a, b) => b.converged - a.converged || change(a) - change(b))[0]
+    },
+    // Shows the parts standing in the scene. items: [{ id, name, mesh, turn, placement }], mesh as the kernel
+    // makes it. Returns a number that is new whenever something about them changed, for clearance checks.
+    setPlaced(items) {
+      const before = placedStamp
+      for (const [id, mesh] of placed) {
+        if (items.some((item) => item.id === id)) continue
+        mesh.geometry.dispose()
+        mesh.material.dispose()
+        mesh.removeFromParent()
+        placed.delete(id)
+        placedStamp += 1
+      }
+      for (const { id, name, mesh: source, turn, placement } of items) {
+        let mesh = placed.get(id)
+        if (!mesh) {
+          mesh = new T.Mesh(new T.BufferGeometry(), new T.MeshStandardMaterial({ color: '#87aebd', metalness: 0.4, roughness: 0.32, side: T.DoubleSide }))
+          mesh.castShadow = mesh.receiveShadow = true
+          mesh.rotation.order = 'ZYX'
+          mesh.userData.placed = id
+          placedGroup.add(mesh)
+          placed.set(id, mesh)
+        }
+        const { userData } = mesh
+        if (userData.source !== source) {
+          mesh.geometry.dispose()
+          mesh.geometry = new T.BufferGeometry()
+          mesh.geometry.setAttribute('position', new T.BufferAttribute(source.positions.slice(), 3))
+          mesh.geometry.setAttribute('normal', new T.BufferAttribute(source.normals.slice(), 3))
+          mesh.geometry.setIndex(new T.BufferAttribute(source.indices.slice(), 1))
+          if (turn) mesh.geometry.rotateX(Math.PI / 2)
+          mesh.geometry.computeBoundingSphere()
+        }
+        if (userData.source === source && userData.placement === placement && mesh.name === name) continue
+        mesh.name = name
+        mesh.position.set(...placement.position).divideScalar(1000)
+        mesh.rotation.set(...placement.rotation.map(T.MathUtils.degToRad), 'ZYX')
+        Object.assign(userData, { source, placement, turn })
+        placedStamp += 1
+      }
+      if (placedStamp !== before) {
+        syncPlaced()
+        syncPlacedHandle()
+        dirty = true
+      }
+      return placedStamp
+    },
+    // The part in the scene that is selected, and its handle: 'translate', 'rotate' or null.
+    selectPlaced(id, mode) {
+      selectedPlaced = id
+      placedMode = mode
+      syncPlacedHandle()
+      lookPlaced()
+    },
+    // What runs into the parts in the scene as the robot stands now: [{ what, with }].
+    placedCollisions() {
+      const targets = solids()
+      placedHits = []
+      if (targets.length) {
+        syncPlaced()
+        plant.updateMatrixWorld(true)
+        for (const { label, meshes } of [...placedMovers(), ...(workspace === 'pick' ? toolMovers() : [])]) {
+          for (const { name, mesh } of targets) if (meshes.some((item) => meshesCross(mesh, item))) placedHits.push({ what: label, with: name })
+        }
+      }
+      lookPlaced()
+      return placedHits
+    },
     // geometry is in millimetres, or null to remove the reference mesh.
     setReference(geometry, visible) {
       if (geometry !== undefined && geometry !== reference.geometry) {
@@ -928,6 +1136,8 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       gizmo.setTranslationSnap(enabled ? 0.005 : null)
       gizmo.setRotationSnap(enabled ? T.MathUtils.degToRad(5) : null)
       gizmo.setScaleSnap(enabled ? 0.1 : null)
+      placedHandle.setTranslationSnap(enabled ? 0.005 : null)
+      placedHandle.setRotationSnap(enabled ? T.MathUtils.degToRad(5) : null)
     },
     captureScene() {
       return {
@@ -959,6 +1169,8 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       if (measuring) clearMeasurement()
       drive.root.visible = servicing
       pickCell.setVisible(next === 'pick')
+      placedGroup.visible = placedShown()
+      syncPlacedHandle()
       toolPart.visible = standoff > 0 && next === 'pick'
       toolAxes.visible = showToolAxes && (next === 'teach' || next === 'pick')
       toolAxes.position.z = next === 'pick' ? pinchOffset + standoff : 0
@@ -1068,20 +1280,19 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
     // Runs a program and reports when the gripper or mounted part enters a tray, the floor or the arm.
     checkClearance(sample, frames) {
       const saved = { angles: pivots.map((joint) => T.MathUtils.radToDeg(joint.rotation.z)), frame: robotFrame }
-      const gripperMeshes = []
-      pickCell.gripper.traverse((node) => { if (node.isMesh) gripperMeshes.push(node) })
-      const movers = [{ label: 'Gripper', meshes: gripperMeshes }]
-      if (standoff > 0) movers.push({ label: 'Mounted part', meshes: [toolPart] })
+      const movers = toolMovers()
+      const setFrame = (frame) => { robot.setAngles(sample(frame)); pickCell.update(frame) }
+      syncPlaced()
       const obstacles = [
         ...pickCell.obstacles.map(({ name, mesh }) => boxObstacle(name, mesh)),
         // The links the tool can reach; the wrist links it is fixed to always touch it.
         ...Object.entries({ base: 'Robot base', shoulder: 'Shoulder', upperarm: 'Upper arm', forearm: 'Forearm' })
           .map(([id, name]) => nodeObstacle(name, linkVisuals[id])),
       ]
-      const intervals = checkClearance({
-        root: plant, movers, obstacles, floorY: floor.position.y, frames,
-        setFrame: (frame) => { robot.setAngles(sample(frame)); pickCell.update(frame) },
-      })
+      const intervals = [
+        ...checkClearance({ root: plant, movers, obstacles, floorY: floor.position.y, frames, setFrame, solids: solids() }),
+        ...runPlaced(frames, setFrame),
+      ].sort((a, b) => a.from - b.from || a.what.localeCompare(b.what))
       robot.setAngles(saved.angles)
       pickCell.update(saved.frame)
       collisionFrames = new Set(intervals.flatMap(({ from, to }) => Array.from({ length: to - from + 1 }, (_, index) => from + index)))
@@ -1089,7 +1300,8 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       return intervals
     },
     // Runs taught motion and reports when the arm runs into itself or the floor. The forearm is tested
-    // against the base; the wrist links against the base, shoulder and upper arm. Links next to each
+    // against the base; the wrist links against the base, shoulder and upper arm; every link against the
+    // parts in the scene. Links next to each
     // other always touch, so they are not tested together. Returns [{ from, to, what, with }].
     checkTeachClearance(sample, frames) {
       const saved = pivots.map((joint) => T.MathUtils.radToDeg(joint.rotation.z))
@@ -1108,6 +1320,7 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
           [{ label: 'Wrist 1', meshes: meshesOf('wrist1') }, { label: 'Wrist 2', meshes: meshesOf('wrist2') }, { label: 'Tool flange', meshes: meshesOf('wrist3') }],
           [obstacle('base', 'Robot base'), obstacle('shoulder', 'Shoulder'), obstacle('upperarm', 'Upper arm')],
         ),
+        ...runPlaced(frames, (frame) => robot.setAngles(sample(frame))),
       ].sort((a, b) => a.from - b.from || a.what.localeCompare(b.what))
       robot.setAngles(saved)
       dirty = true
@@ -1175,6 +1388,22 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
         snapshot.getObjectByName(node.name).position.set(0, 0, 0)
         for (const { node: part } of components) snapshot.getObjectByName(part.name).position.set(0, 0, 0)
       }
+      if (placed.size) {
+        // Beside the robot in the file too. The highlight and collision tint are only for the screen.
+        syncPlaced()
+        const copy = placedGroup.clone()
+        copy.matrix.premultiply(new T.Matrix4().copy(plant.matrixWorld).invert())
+        copy.matrix.decompose(copy.position, copy.quaternion, copy.scale)
+        copy.matrixAutoUpdate = true
+        copy.visible = true
+        copy.traverse((node) => {
+          node.userData = {}
+          if (!node.isMesh) return
+          node.material = node.material.clone()
+          node.material.emissive.set('#000000')
+        })
+        snapshot.add(copy)
+      }
       const animations = duration > 0 ? [makeMotionClip(pivots, clipName, duration, sample)] : []
       if (pick) {
         animations[0].tracks.push(...pickCell.motionTracks(duration, sample))
@@ -1195,6 +1424,7 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       orbit.dispose()
       gizmo.dispose()
       tcpHandle.dispose()
+      placedHandle.dispose()
       drive.dispose()
       const materials = new Set([ghost])
       for (const value of externalMeshes.values()) for (const material of [value].flat()) materials.add(material)

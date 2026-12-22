@@ -160,7 +160,7 @@ export function TeachPanels({ pose, setJoint, frame, keys, onSave, onDelete, onS
                 : 'would flip the arm into another configuration near F' + String(segment.frame).padStart(3, '0')) + ', so it plays as a joint move.'}
           </p>)}
           {keys.length > 1 && !failed.length && <p className="mode-copy">Joint moves turn every joint evenly; linear moves keep the TCP on a straight line.</p>}
-          {keys.length > 0 && <ClearanceReport frame={frame} seek={onSeek} clearance={clearance} against="the robot's own links or the floor" />}
+          {keys.length > 0 && <ClearanceReport frame={frame} seek={onSeek} clearance={clearance} against="the robot's own links, the parts in the scene or the floor" />}
         </div>
       </section>
       {timing && <TimingPanel {...timing} keys={keys} frame={frame} onSeek={onSeek} ready={ready} />}
@@ -233,7 +233,7 @@ const phases = [
 
 const seconds = (frame) => (frame / 30).toFixed(1)
 
-function ClearanceReport({ frame, seek, clearance, against = 'the trays, floor or arm' }) {
+function ClearanceReport({ frame, seek, clearance, against = 'the trays, floor, arm or parts in the scene' }) {
   if (!clearance || clearance.checking) return <p className="mode-copy">Checking the program for collisions…</p>
   if (clearance.error) return <p className="cad-error" role="alert">Could not check clearance. {clearance.error}</p>
   const { collisions } = clearance

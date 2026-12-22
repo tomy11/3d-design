@@ -98,6 +98,26 @@ export function pickHole({ faces, hit, ray }, frame) {
   return { error: 'Click a round hole in the mounting face.' }
 }
 
+// The end of a hole that a click on a part means: { point, outward, radius }, or null. outward points out
+// of the hole along its axis. hit is the face under the pointer (null for none), far how far along the ray
+// it is, and ray the click's line. A click into an opening counts, but not one on the
+// flat around it or on something in front.
+export function holeEndUnder({ faces, hit, far = Infinity, ray }) {
+  const [at, along] = [vec(ray.origin), vec(ray.direction)]
+  const ends = holesOf(faces).flatMap((hole) => [[hole.from, -1], [hole.to, 1]].flatMap(([reach, side]) => {
+    const outward = vec(hole.direction).multiplyScalar(side)
+    const facing = along.dot(outward)
+    if (facing > -1e-6) return []
+    const point = vec(hole.point).addScaledVector(vec(hole.direction), reach)
+    const distance = point.clone().sub(at).dot(outward) / facing
+    const away = at.clone().addScaledVector(along, distance).distanceTo(point)
+    const wall = Boolean(hit && hole.faces.includes(hit))
+    if (!wall && (distance < 0 || distance > far - same || away > hole.widest)) return []
+    return [{ wall, widest: hole.widest, end: { point: point.toArray(), outward: outward.toArray(), radius: hole.radius } }]
+  }))
+  return ends.sort((a, b) => b.wall - a.wall || a.widest - b.widest)[0]?.end ?? null
+}
+
 // The picked holes after a click on one: added, or taken out when it was picked already.
 export function toggleHole(picked, hole) {
   return picked.some((item) => sameHole(item, hole)) ? picked.filter((item) => !sameHole(item, hole)) : [...picked, kept(hole)]

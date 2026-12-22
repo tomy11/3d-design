@@ -1,8 +1,10 @@
 import * as T from 'three'
+import { meshesCross } from './mesh-collision.js'
 
 // Checks a moving tool against fixed obstacles over a program, frame by frame.
 // Every triangle of the tool is tested against each obstacle, which is a box in its own frame,
 // so a flat face crossing a tray is found even when none of its corners is inside.
+// Solids are the exception: they are tested by their own faces, since an arm may reach into them.
 // Not covered: motion between frames, and an obstacle wholly swallowed by a closed tool part.
 
 // Boxes are shrunk by this much, so surfaces that only touch do not count.
@@ -46,9 +48,9 @@ function anyTriangleInside({ corners, order, moved }, box, matrix) {
   return false
 }
 
-// movers: [{ label, meshes }]. setFrame(frame) poses the scene. floorY is the floor height in world units.
+// movers: [{ label, meshes }]. solids: [{ name, mesh }], which stand still outside root. setFrame(frame) poses the scene. floorY is the floor height in world units.
 // Returns [{ from, to, what, with }] for every run of consecutive colliding frames.
-export function checkClearance({ root, movers, obstacles, floorY, frames, setFrame }) {
+export function checkClearance({ root, movers, obstacles, floorY, frames, setFrame, solids = [] }) {
   const tools = movers.flatMap(({ label, meshes }) => meshes.filter((mesh) => mesh.geometry.attributes.position?.count)
     .map((mesh) => ({ label, ...prepare(mesh) })))
   const targets = obstacles.map(({ name, frame, half, center }) => {
@@ -77,6 +79,10 @@ export function checkClearance({ root, movers, obstacles, floorY, frames, setFra
         if (!target.box.intersectsSphere(sphere.copy(tool.sphere).applyMatrix4(matrix))) continue
         if (anyTriangleInside(tool, target.box, matrix)) found.add(key)
       }
+    }
+    for (const { label, mesh } of tools) for (const solid of solids) {
+      const key = label + '\u0000' + solid.name
+      if (!found.has(key) && meshesCross(solid.mesh, mesh)) found.add(key)
     }
     for (const key of found) hits.push({ frame, key })
   }

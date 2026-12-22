@@ -29,6 +29,8 @@ import { createViewport } from './viewport'
 import { WorkspacePanel } from './WorkspacePanel'
 import { partThumbnail } from './part-thumbnail'
 import { DrawingPanel } from './DrawingPanel'
+import { PlacedPanel } from './PlacedPanel'
+import { firstPlacement, onFloor } from './placed-parts'
 import { FlangePanel, HolePanel, StepPanel, holeColors } from './StepPanel'
 import { datumPoint, holeCsv, nameHoles } from './hole-table'
 import { rasterizeText } from './rasterize-text'
@@ -36,7 +38,7 @@ import { blankHoles, compareHoles, movePicked, pickAlike, toggleHole } from './h
 import { blankFit, pickFrame, pickSteps } from './flange-frame'
 import { packStep, stepLimit, stepPartName } from './step-file'
 import { traceToSpec } from './trace'
-import { addPart, blankPart, changedKinds, encodeLibrary, defaultLibrary, fillData, findPart, freeName, kindLabels, legacyIds, openPart, partData, removePart, renamePart, setFlange } from './part-library'
+import { addPart, blankPart, changedKinds, encodeLibrary, defaultLibrary, fillData, findPart, freeName, kindLabels, legacyIds, openPart, partData, placePart, removePart, renamePart, setFlange } from './part-library'
 import { changeMove, moveTimings, retimeKeys, saveKeyframe, teachLimits } from './motion'
 
 // The trace workbench (image tracing, straightening, mesh tools) loads the first time it is opened.
@@ -155,6 +157,15 @@ export default function App() {
   const workspaceRef = useRef(workspace)
   workspaceRef.current = workspace
   const [toolValues, setToolValues] = useState(null)
+  // Parts standing in the robot scene: the selected one with its handle, the meshes built so far as
+  // id -> { key, built, error }, the viewport's stamp of what it shows, and what touches them right now.
+  const [placedChoice, setPlacedChoice] = useState({ id: null, handle: 'translate' })
+  const [aim, setAim] = useState({ on: false, distance: 50 })
+  const [placedBuilt, setPlacedBuilt] = useState({})
+  const [placedStamp, setPlacedStamp] = useState(0)
+  const [placedHits, setPlacedHits] = useState([])
+  const placedKeys = useRef([])
+  const placedStatus = useRef({ stamp: 0, problem: '' })
   // Pick & Place can mount the current CAD part on the flange and check the program for collisions.
   // Teach mode TCP control: the drag handle's mode and the frame for handle and jog steps.
   const [tcpControl, setTcpControl] = useState({ handle: 'translate', frame: 'base' })
@@ -374,6 +385,8 @@ export default function App() {
   const [error, setError] = useState(false)
   const frameRef = useRef(0)
   const dragTcpRef = useRef(() => {})
+  const movePlacedRef = useRef(() => {})
+  const aimRef = useRef(() => {})
   const sliding = useRef({ id: 0, index: -1, at: 0 })
   const overridesRef = useRef({})
   const cameraMoved = useRef(false)
@@ -409,6 +422,16 @@ export default function App() {
   poseRef.current = pose
   dragTcpRef.current = dragTcp
 
+  // The parts standing in the scene. Until every one is built, a clearance check would leave some out.
+  const placedParts = library.parts.filter((part) => part.placed).map((part) => ({ id: part.id, name: part.name, placement: part.placed, key: thumbKey(part) }))
+  // What to build, the same list until a part comes, goes or changes, but not when one only moves.
+  const placedNow = placedParts.flatMap(({ id, key }) => [id, key])
+  if (placedNow.length !== placedKeys.current.length || placedNow.some((item, at) => item !== placedKeys.current[at])) placedKeys.current = placedNow
+  const chosenPlaced = ['inspect', 'teach', 'pick'].includes(workspace) ? placedParts.find(({ id }) => id === placedChoice.id) ?? null : null
+  const placedWaiting = placedParts.some(({ id, key }) => placedBuilt[id]?.key !== key)
+  const placedProblem = placedWaiting ? 'The parts in the scene are still being built.' : placedParts.map(({ id }) => placedBuilt[id].error).filter(Boolean).join(' ')
+  placedStatus.current.problem = placedProblem
+
   // Builds the feature part, reusing the mesh when this exact spec was just built.
   async function buildFeatures(spec) {
     if (featureMesh.current.spec === spec) return featureMesh.current.mesh
@@ -443,9 +466,11 @@ export default function App() {
   function teachCollisions(keys) {
     if (!keys.length || !viewport.current) return null
     const length = teachLengthRef.current
+    const { stamp, problem } = placedStatus.current
+    if (problem) throw new Error(problem)
     let checked = teachHits.current.get(keys)
-    if (checked?.length !== length) {
-      checked = { length, hits: viewport.current.checkTeachClearance((at) => sampleKeys(keys, at), length) }
+    if (checked?.length !== length || checked.stamp !== stamp) {
+      checked = { length, stamp, hits: viewport.current.checkTeachClearance((at) => sampleKeys(keys, at), length) }
       teachHits.current.set(keys, checked)
     }
     return checked.hits
@@ -891,6 +916,45 @@ export default function App() {
     const part = findPart(libraryRef.current, id)
     return editLibrary((filled) => ({ ...filled, mounted: id }), 'mount ' + part.name + ' on the flange' + via)
   }
+
+  // A part's points in mm as it stands before it is placed.
+  function placedPoints({ mesh, turn }) {
+    const points = mesh.positions.map((value) => value * 1000)
+    if (turn) for (let at = 0; at < points.length; at += 3) [points[at + 1], points[at + 2]] = [-points[at + 2], points[at + 1]]
+    return points
+  }
+
+  // Stands a part in the robot scene, on the floor beside the robot.
+  async function placePartById(id) {
+    const { name, placed } = findPart(libraryRef.current, id)
+    try {
+      if (!placed) {
+        const revision = editRevision.current
+        const built = await partMesh(id)
+        if (!built) throw new Error(name + ' has nothing to place yet. Build it in CAD mode first.')
+        if (editRevision.current !== revision || previewRef.current) throw new Error('The project changed while ' + name + ' was being built. Place it again.')
+        const count = libraryRef.current.parts.filter((part) => part.placed).length
+        editLibrary((filled) => placePart(filled, id, firstPlacement(placedPoints(built), count)), 'place ' + name)
+      }
+      if (!['inspect', 'teach', 'pick'].includes(workspaceRef.current)) switchWorkspace('inspect')
+      setPlacedChoice({ id, handle: 'translate' })
+      setNotice(placed ? '' : name + ' stands in the robot scene. Drag the arrows to move it.')
+    } catch (failure) {
+      setNotice(failure?.message ?? String(failure))
+    }
+  }
+
+  function movePlaced(id, placement) {
+    const part = findPart(libraryRef.current, id)
+    try {
+      editLibrary((filled) => placePart(filled, id, placement), (placement ? 'move ' : 'take out ') + part.name)
+    } catch (failure) {
+      // Puts back what a handle has already moved.
+      setLibraryState({ ...libraryRef.current, parts: libraryRef.current.parts.map((item) => item.id === id ? { ...item, placed: { ...item.placed } } : item) })
+      setNotice(failure?.message ?? String(failure))
+    }
+  }
+  movePlacedRef.current = movePlaced
 
   // Runs a part list action from the Workspace panel, showing why it failed when it did.
   function partAction(run) {
@@ -1414,6 +1478,19 @@ export default function App() {
     return applyTcpSolution(viewport.current?.solveTcpTarget(poseRef.current, target), 'That TCP pose')
   }
 
+  // Points the TCP straight into the hole that was clicked on a part in the scene.
+  aimRef.current = (hole) => {
+    if (!hole) {
+      setNotice('Click a round hole of a part in the scene.')
+      return
+    }
+    const moved = applyTcpSolution(viewport.current?.aimTcp(poseRef.current, hole, aim.distance), 'That hole')
+    if (moved === false) return
+    setAim((now) => ({ ...now, on: false }))
+    setPlacedChoice((choice) => ({ ...choice, id: null }))
+    setNotice('The TCP looks into the ' + (hole.radius * 2).toFixed(1) + ' mm hole from ' + aim.distance + ' mm away. Save the pose to keep it.')
+  }
+
   // Reads the latest pose, so repeated steps while a button is held keep adding up.
   function jogTcp({ gesture, ...jog }) {
     return applyTcpSolution(viewport.current?.jogTcp(poseRef.current, { ...jog, frame: tcpControl.frame }), 'The next step', gesture)
@@ -1458,6 +1535,9 @@ export default function App() {
       onChange: () => setTransformVersion((version) => version + 1),
       onOrbit: () => { cameraMoved.current = true; setView('orbit') },
       onTcpMove: (angles, drag) => dragTcpRef.current(angles, drag),
+      onSelectPlaced: (id) => setPlacedChoice((choice) => choice.id === id ? choice : { ...choice, id }),
+      onHole: (hole) => aimRef.current(hole),
+      onPlace: (id, placement) => movePlacedRef.current(id, placement),
     }).then((api) => {
       if (controller.signal.aborted) {
         api.dispose()
@@ -1484,7 +1564,31 @@ export default function App() {
     api.setWorkspace(workspace)
   }, [ready, workspace])
 
-  useEffect(() => { viewport.current?.select(selected, tool) }, [ready, selected, tool])
+  // Only one thing has handles at a time.
+  useEffect(() => { viewport.current?.select(chosenPlaced ? null : selected, tool) }, [ready, selected, tool, Boolean(chosenPlaced)])
+  const aiming = aim.on && workspace === 'teach' && !preview && !measure && placedParts.length > 0
+  useEffect(() => { viewport.current?.aimAtHoles(aiming) }, [ready, aiming])
+  useEffect(() => { setAim((now) => now.on ? { ...now, on: false } : now) }, [workspace, measure])
+  // Builds the parts in the scene, each again when its data changes, and then shows them.
+  useEffect(() => {
+    if (!ready) return
+    let current = true
+    for (const { id, name, key } of placedParts) {
+      if (placedBuilt[id]?.key === key) continue
+      const keep = (built, error = '') => { if (current) setPlacedBuilt((all) => ({ ...all, [id]: { key, built, error } })) }
+      partMesh(id).then((built) => keep(built, built ? '' : name + ' has nothing to show yet.'))
+        .catch((failure) => keep(null, name + ' could not be built. ' + (failure?.message ?? String(failure))))
+    }
+    return () => { current = false }
+  }, [ready, placedKeys.current])
+  useEffect(() => {
+    if (!ready || !viewport.current) return
+    const shown = placedParts.filter(({ id, key }) => placedBuilt[id]?.key === key && placedBuilt[id].built)
+    const stamp = viewport.current.setPlaced(shown.map(({ id, name, placement }) => ({ id, name, placement, ...placedBuilt[id].built })))
+    placedStatus.current.stamp = stamp
+    setPlacedStamp(stamp)
+  }, [ready, library, placedBuilt])
+  useEffect(() => { viewport.current?.selectPlaced(chosenPlaced?.id ?? null, preview || playing || aiming ? null : placedChoice.handle) }, [ready, workspace, chosenPlaced?.id, placedChoice.handle, placedStamp, Boolean(preview), playing, aiming])
   useEffect(() => {
     viewport.current?.setVisibility(workspace === 'pick' || workspace === 'service' || workspace === 'cad' ? visibleParts([], null) : visible)
   }, [ready, visible, workspace])
@@ -1492,8 +1596,8 @@ export default function App() {
   useEffect(() => { viewport.current?.setGrid(grid) }, [ready, grid])
   useEffect(() => { viewport.current?.setToolAxes(showAxes) }, [ready, showAxes])
   useEffect(() => {
-    viewport.current?.setTcpHandle(workspace === 'teach' && !preview ? tcpControl.handle : null, tcpControl.frame)
-  }, [ready, workspace, tcpControl, preview])
+    viewport.current?.setTcpHandle(workspace === 'teach' && !preview && !chosenPlaced && !aiming ? tcpControl.handle : null, tcpControl.frame)
+  }, [ready, workspace, tcpControl, preview, Boolean(chosenPlaced), aiming])
   useEffect(() => {
     if (workspace === 'inspect') viewport.current?.setExplosion(explosion, false)
   }, [ready, workspace, explosion])
@@ -1502,8 +1606,10 @@ export default function App() {
     if (api) {
       api.setPose(shownPose, frame)
       if (workspace === 'teach' || workspace === 'pick') setToolValues(api.toolReadout())
+      const hits = api.placedCollisions()
+      setPlacedHits((shown) => JSON.stringify(shown) === JSON.stringify(hits) ? shown : hits)
     }
-  }, [ready, frame, shownPose, workspace])
+  }, [ready, frame, shownPose, workspace, placedStamp, toolMount, clearance])
   // Checks the taught motion shown in Teach mode after the panel has drawn, so editing stays smooth.
   useEffect(() => {
     if (!ready || workspace !== 'teach' || !shownTaught.length) {
@@ -1511,11 +1617,12 @@ export default function App() {
       return
     }
     const cached = teachHits.current.get(shownTaught)
-    if (cached?.length === teachLength) {
+    if (cached?.length === teachLength && cached.stamp === placedStamp) {
       setTeachClearance({ keys: shownTaught, collisions: cached.hits })
       return
     }
     setTeachClearance({ keys: shownTaught, checking: true })
+    if (placedWaiting) return
     const timer = setTimeout(() => {
       try {
         setTeachClearance({ keys: shownTaught, collisions: teachCollisions(shownTaught) })
@@ -1524,7 +1631,7 @@ export default function App() {
       }
     }, 60)
     return () => clearTimeout(timer)
-  }, [ready, workspace, shownTaught, teachLength])
+  }, [ready, workspace, shownTaught, teachLength, placedStamp, placedProblem])
   useEffect(() => {
     const api = viewport.current
     if (!api || workspace !== 'pick') return
@@ -1553,7 +1660,7 @@ export default function App() {
       setClearance({ checking: false, error: failure?.message ?? String(failure) })
     })
     return () => { current = false }
-  }, [ready, workspace, toolMount, retarget, library, traceSpec, adapterMesh, dimensions, features])
+  }, [ready, workspace, toolMount, retarget, library, traceSpec, adapterMesh, dimensions, features, placedStamp])
   useEffect(() => {
     viewport.current?.configureService(serviceJoint, separation, serviceHidden, servicePart)
   }, [ready, workspace, serviceJoint, separation, serviceHidden, servicePart])
@@ -1834,6 +1941,7 @@ export default function App() {
             onDuplicate={(id) => partAction(() => createPart(null, { copyOf: id }))}
             onRename={(id, name) => partAction(() => renamePartById(id, name))}
             onDelete={(id) => partAction(() => deletePartById(id))}
+            onPlace={placePartById}
             onMount={(id) => partAction(() => mountPartById(id))} />}
           <div className="workbench-main">
             <section className={`viewport panel ${workspace === 'cad' ? 'cad-viewport' : ''}`} aria-label="3D viewport">
@@ -1866,9 +1974,10 @@ export default function App() {
                 </div>}
                 {!ready && <div className="render-error" role="status">{error ? 'The UR10e model could not load. Reload the page in a browser with WebGL 2 enabled.' : 'Loading UR10e CAD…'}</div>}
                 {workspace === 'inspect' && explosion > 0 && <label className="explosion-slider">Separation <input type="range" aria-label="Part separation" min="0.05" max="1" step="0.01" value={explosion} onChange={(event) => changeExplosion(Number(event.target.value))} /></label>}
-                {workspace === 'teach' && (() => {
-                  const now = teachClearance?.collisions?.filter((hit) => frame >= hit.from && frame <= hit.to) ?? []
-                  return now.length > 0 && <span className="collision-chip" role="status">{now.map((hit) => hit.what + ' hits ' + hit.with).join(' · ')}</span>
+                {(workspace === 'inspect' || workspace === 'teach' || workspace === 'pick') && (() => {
+                  const taughtHits = workspace === 'teach' ? teachClearance?.collisions?.filter((hit) => frame >= hit.from && frame <= hit.to && !placedParts.some(({ name }) => name === hit.with)) ?? [] : []
+                  const now = [...new Set([...taughtHits, ...placedHits].map((hit) => hit.what + ' hits ' + hit.with))]
+                  return now.length > 0 && <span className="collision-chip" role="status">{now.join(' · ')}</span>
                 })()}
                 {(workspace === 'inspect' || workspace === 'teach') && isolated && <button className="isolation-chip" onClick={() => setIsolated(null)}><Focus size={13} /> {parts[isolated].name} isolated <X size={13} /></button>}
                 <div className="viewport-overlay">
@@ -1878,7 +1987,7 @@ export default function App() {
                       <IconButton key={id} label={`${label} (${key})`} aria-pressed={tool === id} onClick={() => setTool(id)}><Icon size={17} /></IconButton>
                     )}
                     <span className="dock-rule" />
-                    <IconButton label="Focus selected (F)" disabled={!ready || !selected} onClick={() => { cameraMoved.current = true; viewport.current?.focus(); setView('orbit') }}><Focus size={17} /></IconButton>
+                    <IconButton label="Focus selected (F)" disabled={!ready || (!selected && !chosenPlaced)} onClick={() => { cameraMoved.current = true; viewport.current?.focus(); setView('orbit') }}><Focus size={17} /></IconButton>
                   </div>}
                 </div>
                 <div className="orientation" aria-label="Camera views">
@@ -1931,6 +2040,13 @@ export default function App() {
               onChange={(change) => partAction(() => changeHoles(change))} partName={fittedPart?.name} />}
             {workspace === 'cad' && <DrawingPanel datum={datum} onDatum={setDatum} onExport={exportProduction} busy={productionExporting}
               disabled={!ready || cadBuilding || Boolean(preview) || Boolean(cadError) || (cadSource === 'trace' && !traceSpec)} />}
+            {(workspace === 'inspect' || workspace === 'teach' || workspace === 'pick') && <PlacedPanel placed={placedParts.map((part) => ({ ...part, problem: placedBuilt[part.id]?.key === part.key ? placedBuilt[part.id].error : '' }))}
+              others={library.parts.filter((part) => !part.placed)} selected={chosenPlaced?.id ?? null} hits={placedHits}
+              aim={workspace === 'teach' ? { ...aim, on: aiming } : null} onAim={(change) => { if (change.on) setMeasure(false); setAim((now) => ({ ...now, ...change })) }}
+              onSelect={(id) => setPlacedChoice((choice) => ({ ...choice, id }))} handle={placedChoice.handle} onHandle={(handle) => setPlacedChoice((choice) => ({ ...choice, handle }))}
+              locked={!ready || Boolean(preview) || adapterBuilding || stepImporting || playing} onPlace={placePartById} onChange={(placement) => movePlaced(chosenPlaced.id, placement)}
+              onFloor={() => { const built = placedBuilt[chosenPlaced.id]?.built; if (built) movePlaced(chosenPlaced.id, onFloor(chosenPlaced.placement, placedPoints(built))) }}
+              onFocus={() => { cameraMoved.current = true; viewport.current?.focus(); setView('orbit') }} onRemove={() => movePlaced(chosenPlaced.id, null)} />}
             {traceOpened && <div hidden={workspace !== 'cad' || cadSource !== 'trace'}>
               <Suspense fallback={<p className="mode-copy">Loading trace tools…</p>}>
                 <TracePanel {...traced.panelProps} onBuild={traced.build} onExport={exportAdapter} building={cadBuilding || !ready} exporting={stepExporting}

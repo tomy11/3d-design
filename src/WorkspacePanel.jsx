@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Box, Copy, FileBox, FolderKanban, Pencil, Pin, Plus, ScanLine, Search, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { Box, Copy, FileBox, FolderKanban, MapPin, Pencil, Pin, Plus, ScanLine, Search, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import { IconButton } from './InspectPanels'
 import { editorKinds, kindLabels, nameLimit } from './part-library'
 
@@ -8,7 +8,7 @@ const kindIcons = { adapter: SlidersHorizontal, feature: Box, trace: ScanLine, s
 // The project's parts on the left of the workbench: open one in CAD mode, add, copy, rename or delete
 // parts, and choose the one mounted on the tool flange. locked: a preview is on screen or a part is
 // rebuilding or being imported, so the list cannot change.
-export function WorkspacePanel({ library, thumbs, cad, locked, onOpen, onCreate, onImport, onDuplicate, onRename, onDelete, onMount }) {
+export function WorkspacePanel({ library, thumbs, cad, locked, onOpen, onCreate, onImport, onDuplicate, onRename, onDelete, onMount, onPlace }) {
   const [adding, setAdding] = useState(false)
   const [renaming, setRenaming] = useState(null)
   const [query, setQuery] = useState('')
@@ -54,7 +54,7 @@ export function WorkspacePanel({ library, thumbs, cad, locked, onOpen, onCreate,
               <span className="parts-thumb">{thumbs[part.id] ? <img src={thumbs[part.id]} alt="" /> : <Icon size={20} />}</span>
               <span className="parts-text">
                 {renaming === part.id ? null : <strong>{part.name}</strong>}
-                <small><Icon size={11} /> {kindLabels[part.kind]}{mounted && <span className="parts-badge"><Pin size={10} /> On flange</span>}</small>
+                <small><Icon size={11} /> {kindLabels[part.kind]}{mounted && <span className="parts-badge"><Pin size={10} /> On flange</span>}{part.placed && <span className="parts-badge"><MapPin size={10} /> In scene</span>}</small>
               </span>
             </button>
             {renaming === part.id && <RenameField name={part.name} onDone={(name) => {
@@ -63,6 +63,7 @@ export function WorkspacePanel({ library, thumbs, cad, locked, onOpen, onCreate,
             }} />}
             {renaming !== part.id && <div className="parts-actions">
               <IconButton label={mounted ? part.name + ' is on the tool flange' : 'Mount ' + part.name + ' on the tool flange'} aria-pressed={mounted} disabled={locked || mounted} onClick={() => onMount(part.id)}><Pin size={13} /></IconButton>
+              <IconButton label={part.placed ? 'Show ' + part.name + ' in the robot scene' : 'Place ' + part.name + ' in the robot scene'} aria-pressed={Boolean(part.placed)} disabled={locked} onClick={() => onPlace(part.id)}><MapPin size={13} /></IconButton>
               <IconButton label={'Rename ' + part.name} disabled={locked} onClick={() => setRenaming(part.id)}><Pencil size={13} /></IconButton>
               <IconButton label={'Duplicate ' + part.name} disabled={locked} onClick={() => onDuplicate(part.id)}><Copy size={13} /></IconButton>
               <IconButton label={'Delete ' + part.name} disabled={locked || library.parts.length === 1} onClick={() => onDelete(part.id)}><Trash2 size={13} /></IconButton>
