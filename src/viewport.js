@@ -1139,6 +1139,20 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       placedHandle.setTranslationSnap(enabled ? 0.005 : null)
       placedHandle.setRotationSnap(enabled ? T.MathUtils.degToRad(5) : null)
     },
+    // A square picture of the middle of what is on screen, as a data URL, or null when nothing is.
+    snapshot(size) {
+      const { width, height } = renderer.domElement
+      const side = Math.min(width, height) * 0.75
+      if (!side) return null
+      if (placed.size) syncPlaced()
+      scene.updateMatrixWorld()
+      // Drawn again just before it is copied: the browser clears the canvas once it has been shown.
+      renderer.render(scene, camera)
+      const picture = document.createElement('canvas')
+      picture.width = picture.height = size
+      picture.getContext('2d').drawImage(renderer.domElement, (width - side) / 2, (height - side) / 2, side, side, 0, 0, size, size)
+      return picture.toDataURL('image/jpeg', 0.85)
+    },
     captureScene() {
       return {
         transforms: Object.fromEntries(Object.keys(objects).map((id) => [id, readTransform(id)])),

@@ -22,8 +22,8 @@ import { createLibraryCommands } from './library-commands'
 import { CommandError } from './robot-commands'
 import { defaultMaterial, describeStep, materials } from './feature-spec'
 import { runCad } from './adapter-client'
-import { decodeProject, desktop, encodeProject, openNativeProject, readBrowserProject, saveDocument, saveGlb, saveProject, saveScript, saveStep, writeExport } from './project-file'
-import { createAutosave, openCopies } from './autosave'
+import { PROJECT_EXTENSION, decodeProject, desktop, encodeProject, openNativeProject, readBrowserProject, saveDocument, saveGlb, saveProject, saveScript, saveStep, writeExport } from './project-file'
+import { createProjects, openStore } from './autosave'
 import { taughtUrscript } from './urscript'
 import { createViewport } from './viewport'
 import { WorkspacePanel } from './WorkspacePanel'
@@ -39,6 +39,7 @@ import { blankFit, pickFrame, pickSteps } from './flange-frame'
 import { packStep, stepLimit, stepPartName } from './step-file'
 import { traceToSpec } from './trace'
 import { addPart, blankPart, changedKinds, encodeLibrary, defaultLibrary, fillData, findPart, freeName, kindLabels, legacyIds, openPart, partData, placePart, removePart, renamePart, setFlange } from './part-library'
+import { addProgram, countTaught, defaultPrograms, encodePrograms, fillOpen, findProgram, openProgram, removeProgram, renameProgram, selectProgram } from './robot-programs'
 import { changeMove, moveTimings, retimeKeys, saveKeyframe, teachLimits } from './motion'
 
 // The trace workbench (image tracing, straightening, mesh tools) loads the first time it is opened.
@@ -82,11 +83,15 @@ export default function App() {
   const editRevision = useRef(0)
   const [, setHistoryVersion] = useState(0)
   const [projectBusy, setProjectBusy] = useState(false)
-  // The copy of the project kept in this browser (see autosave.js): 'loading' until the last one has been
+  // The project as kept in this browser (see autosave.js): 'loading' until the last one has been
   // looked for, then 'on', 'saved' or 'failed'. The desktop app has files only, so it stays 'off'.
   const [autosaveState, setAutosaveState] = useState(desktop ? 'off' : 'loading')
   const autosave = useRef(null)
   const keepProject = useRef(() => {})
+  // The kept projects for the Workspace panel, whether it lists them, and the open one's picture.
+  const [projects, setProjects] = useState([])
+  const [projectsShown, setProjectsShown] = useState(false)
+  const projectThumb = useRef({ of: null, url: null })
   const [sceneRestore, setSceneRestore] = useState(null)
   const [adapterCommands] = useState(() => createAdapterCommands({
     runCad,
@@ -149,6 +154,11 @@ export default function App() {
   const [teachLength, setTeachLengthState] = useState(() => readTeachLength(taught))
   const teachLengthRef = useRef(teachLength)
   teachLengthRef.current = teachLength
+  // The project's taught programs (see robot-programs.js). taught and teachLength above are the open one's.
+  const [programs, setPrograms] = useState(defaultPrograms)
+  const programsRef = useRef(programs)
+  programsRef.current = programs
+  const livePrograms = () => fillOpen(programsRef.current, { keys: taughtRef.current, length: teachLengthRef.current })
   // Solved linear moves for each taught keyframe list (see motion.js), kept per list.
   const linearMoves = useRef(new WeakMap())
   // Collisions of each taught keyframe list over the whole timeline, kept per list.
@@ -341,12 +351,14 @@ export default function App() {
     get_robot_pose: () => ({
       revision: editRevision.current,
       ...viewport.current.robotPoseReadout({ angles: poseRef.current, frame: frameRef.current, workspace: workspaceRef.current }),
-      // The taught program in Teach mode: its length, cycle time and poses.
+      // The program open in Teach mode: its length, cycle time and poses.
       program: {
+        id: programsRef.current.open, name: openProgram(programsRef.current).name,
         length_s: teachLengthRef.current / fps,
         cycle_s: taughtRef.current.length > 1 ? (taughtRef.current.at(-1).frame - taughtRef.current[0].frame) / fps : 0,
         poses: taughtRef.current.map((key, index) => ({ frame: key.frame, ...(index > 0 && { motion: key.motion ?? 'joint', ...(key.speed && { speed: key.speed }) }) })),
       },
+      programs: livePrograms().list.map(({ id, name, keys, length }) => ({ id, name, open: id === programsRef.current.open, pose_count: keys.length, length_s: length / fps })),
     }),
     get_body: (args) => readBody(args?.id),
     list_parts: () => libraryCommands.list_parts(),
@@ -624,6 +636,7 @@ export default function App() {
     const value = undo ? change.before : change.after
     if (change.type === 'adapter') adapterCommands.restore(value)
     if (change.type === 'parts') applyLibrary(value)
+    if (change.type === 'programs') applyPrograms(value)
     if (change.type === 'trace') traced.setTrace(value)
     if (change.type === 'teachLength') {
       teachLengthRef.current = value
@@ -720,7 +733,7 @@ export default function App() {
   async function exportScript() {
     try {
       const program = taughtScript()
-      if (await saveScript(program.script)) {
+      if (await saveScript(program.script, fileName(openProgram(programsRef.current).name, '.script'))) {
         setNotice('Exported a URScript program with ' + program.moves + (program.moves === 1 ? ' move' : ' moves') + '.' +
           (program.collision_check.status === 'clear' ? ' No collisions found.' : '') +
           (program.warnings.length ? ' ' + program.warnings[0] : '') +
@@ -826,6 +839,7 @@ export default function App() {
       const wanted = stepPartName(data.file)
       const after = editLibrary((filled) => addPart(filled, { kind: 'step', name: freeName(filled.parts, wanted.slice(0, 56)), data }), 'import ' + wanted)
       switchWorkspace('cad')
+      await autosave.current?.nameAfter(wanted, file.name)
       setNotice('Imported ' + findPart(after, after.active).name + ': ' + size.join(' × ') + ' mm' + (unit && unit !== 'mm' ? ', converted from ' + unit : '') + '.')
     } catch (failure) {
       setNotice('Could not import ' + file.name + '. ' + (failure?.message ?? String(failure)))
@@ -1125,10 +1139,7 @@ export default function App() {
     setTool('select')
     setMeasure(false)
     setFrame(snapshot.frame)
-    setTaught(snapshot.taught)
-    teachLengthRef.current = snapshot.teachLength
-    setTeachLengthState(snapshot.teachLength)
-    persistTeachLength(snapshot.teachLength)
+    loadPrograms(snapshot.programs)
     setOverrides(Object.fromEntries(snapshot.pose.map((angle, index) => [index, angle])))
     setServicePose(snapshot.pose)
     adapterCommands.restore(snapshot.adapter)
@@ -1166,7 +1177,13 @@ export default function App() {
     setProjectBusy(true)
     try {
       const source = file ? await readBrowserProject(file) : await openNativeProject()
-      if (source !== null) await applyProject(source)
+      if (source !== null) {
+        if (autosave.current) await keepNow()
+        await applyProject(source)
+        // The project that was open stays in the list.
+        if (autosave.current) await autosave.current.add(source, { name: file.name.replace(/\.[^.]*$/, ''), file: file.name })
+        await listProjects()
+      }
     } catch (failure) {
       setNotice('Could not open project. ' + (failure?.message ?? String(failure)))
     } finally {
@@ -1177,7 +1194,7 @@ export default function App() {
   // The open project as the text of its file.
   function projectText() {
     return encodeProject({
-      workspace, frame, pose, taught, teachLength, adapter: adapterCommands.get_body().dimensions, selected, hidden, isolated, expanded,
+      workspace, frame, pose, taught, teachLength, programs: encodePrograms(programs), adapter: adapterCommands.get_body().dimensions, selected, hidden, isolated, expanded,
       grid, wireframe, snap, section, showAxes, explosion,
       service: { joint: serviceJoint, part: servicePart, hidden: serviceHidden, separation },
       cadSource, trace: traced.serialize(), features, pickTool: { mounted: toolMount, retarget },
@@ -1186,11 +1203,35 @@ export default function App() {
     })
   }
 
+  // The project's picture is what was last on screen: the part in CAD mode, the robot scene elsewhere.
+  // The scene is drawn again only when it may have changed.
+  function takePicture(text) {
+    if (workspace === 'cad') return thumbs[library.active]?.url
+    const of = text + placedStatus.current.stamp
+    if (projectThumb.current.of !== of) projectThumb.current = { of, url: viewport.current.snapshot(96) }
+    return projectThumb.current.url
+  }
+
+  function keepNow() {
+    const text = projectText()
+    return autosave.current.save(text, {
+      parts: libraryRef.current.parts.length, programs: countTaught(livePrograms()),
+      thumb: takePicture(text) ?? autosave.current.current.thumb,
+    })
+  }
+
+  async function listProjects() {
+    if (autosave.current) setProjects(await autosave.current.list())
+  }
+
   // Keeps the project in this browser. A preview is not part of the project, so it waits for that to end.
   keepProject.current = async () => {
     if (!autosave.current || !viewport.current || autosaveState === 'loading' || projectBusy || playing || preview || adapterBuilding) return
     try {
-      if (await autosave.current.save(projectText())) setAutosaveState('saved')
+      if (await keepNow()) {
+        setAutosaveState('saved')
+        await listProjects()
+      }
     } catch (failure) {
       console.error(failure)
       if (autosaveState !== 'failed') setNotice('This browser could not keep a copy of the project. Use Save project to keep your work.')
@@ -1204,16 +1245,27 @@ export default function App() {
     async function restore() {
       setProjectBusy(true)
       try {
-        autosave.current = createAutosave(await openCopies(), sessionStorage)
-        const source = await autosave.current.restore()
+        const opened = createProjects(await openStore(), sessionStorage, navigator.locks)
+        const { source, fresh } = await opened.restore()
+        autosave.current = opened
         if (source !== null) await applyProject(source, 'Your last work is open again.')
+        else {
+          if (fresh) {
+            // The taught motion left in the browser belongs to another project.
+            taughtRef.current = []
+            setTaught([])
+          }
+          opened.begin(projectText())
+        }
         setAutosaveState('on')
       } catch (failure) {
         console.error(failure)
+        // A project that cannot be opened is left alone in the list; this tab goes on with a new one.
+        try { await autosave.current?.create() } catch { autosave.current = null }
         setAutosaveState(autosave.current ? 'on' : 'failed')
-        try { autosave.current?.restart() } catch { /* The copy just goes on under the old name. */ }
         setNotice('Could not open your last work from this browser. ' + (failure?.message ?? String(failure)))
       } finally {
+        await listProjects().catch(console.error)
         setProjectBusy(false)
       }
     }
@@ -1242,26 +1294,64 @@ export default function App() {
     }
   }, [])
 
-  // Starts again from the example parts. The kept copy is emptied first, or the reload would open it.
-  async function newProject() {
-    if (!window.confirm('Start a new project? The open project is closed. Use Save project first to keep it as a file.')) return
+  // Leaves the open project, which is kept, for a new or another one. An empty project is what the app
+  // starts with, so the page is loaded again for it.
+  async function leaveProject(go) {
+    if (projectBusy) return
+    setPlaying(false)
     setProjectBusy(true)
-    try {
-      await autosave.current.save(null)
+    let loading = false
+    const startOver = () => {
+      loading = true
       persistTaughtProgram([])
       persistTeachLength(teachEnd)
-      window.location.reload()
+    }
+    try {
+      await keepNow()
+      await go(startOver)
+      if (loading) window.location.reload()
+      else await listProjects()
     } catch (failure) {
-      setProjectBusy(false)
-      setNotice('Could not start a new project. ' + (failure?.message ?? String(failure)))
+      loading = false
+      setNotice(failure?.message ?? String(failure))
+    } finally {
+      if (!loading) setProjectBusy(false)
     }
   }
+
+  const newProject = () => leaveProject(async (startOver) => {
+    await autosave.current.create()
+    startOver()
+  })
+
+  const switchProject = (id) => leaveProject((startOver) => autosave.current.open(id, async (source) => {
+    if (source === null) startOver()
+    else await applyProject(source, projects.find((project) => project.id === id).name + ' is open.')
+  }))
+
+  async function changeProjects(change) {
+    try {
+      await change(autosave.current)
+      await listProjects()
+    } catch (failure) {
+      setNotice(failure?.message ?? String(failure))
+    }
+  }
+
+  // Other tabs change the list too.
+  useEffect(() => {
+    if (!projectsShown) return
+    const refresh = () => { listProjects().catch(console.error) }
+    refresh()
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [projectsShown])
 
   async function writeProject() {
     if (projectBusy || !ready || adapterCommands.getSnapshot().building) return
     setProjectBusy(true)
     try {
-      const outcome = await saveProject(projectText())
+      const outcome = await saveProject(projectText(), autosave.current && fileName(autosave.current.current.name, '.' + PROJECT_EXTENSION))
       if (outcome) setNotice('Project saved.')
     } catch (failure) {
       setNotice('Could not save project. ' + (failure?.message ?? String(failure)))
@@ -1398,6 +1488,56 @@ export default function App() {
       setFrame(frames)
     }
     return null
+  }
+
+  // Makes programs the project's, with the open one in Teach mode.
+  function loadPrograms(next) {
+    const { keys, length } = openProgram(next)
+    programsRef.current = next
+    setPrograms(next)
+    taughtRef.current = keys
+    setTaught(keys)
+    persistTaughtProgram(keys)
+    teachLengthRef.current = length
+    setTeachLengthState(length)
+    persistTeachLength(length)
+  }
+
+  // The same for an edit or its Undo: another program starts from its first frame.
+  function applyPrograms(next) {
+    const moved = next.open !== programsRef.current.open
+    loadPrograms(next)
+    if (!moved || workspaceRef.current !== 'teach') return
+    setPlaying(false)
+    setFrame(0)
+    setOverrides({})
+    frameRef.current = 0
+    overridesRef.current = {}
+    refreshPose()
+  }
+
+  // One Undo step for a change to the programs. change gets them with the open one's latest poses.
+  function editPrograms(change, label) {
+    const before = livePrograms()
+    const after = change(before)
+    recordChange({ type: 'programs', label, before, after })
+    applyPrograms(after)
+  }
+
+  function showProgram(id) {
+    if (id !== programsRef.current.open) editPrograms((all) => selectProgram(all, id), 'open ' + findProgram(programsRef.current, id).name)
+    switchWorkspace('teach')
+  }
+
+  function createProgram(copyOf) {
+    editPrograms((all) => addProgram(all, copyOf), copyOf ? 'duplicate ' + findProgram(programsRef.current, copyOf).name : 'new program')
+    switchWorkspace('teach')
+  }
+
+  function deleteProgram(id) {
+    const { name } = findProgram(programsRef.current, id)
+    editPrograms((all) => removeProgram(all, id), 'delete ' + name)
+    setNotice('Deleted ' + name + '. Undo brings it back.')
   }
 
   function savePoseAt(at, via = '', motion) {
@@ -1876,6 +2016,7 @@ export default function App() {
   const hasTimeline = workspace !== 'cad' && workspace !== 'service'
   const lowerDockVisible = !focused && (hasTimeline ? timeline : workspace === 'service')
   const isCad = workspace === 'cad'
+  const openProjectName = projects.find(({ current }) => current)?.name
   const currentPart = selected ? parts[selected]?.name : null
   const stateLabel = error ? 'Viewport unavailable' : !ready ? 'Loading model' : cadBuilding && isCad ? 'Building solid' : playing ? 'Playing' : 'Ready'
 
@@ -1886,7 +2027,7 @@ export default function App() {
           <div className="identity"><span className="brand-icon"><Boxes size={22} strokeWidth={1.8} /></span><span>Assembly<span className="brand-accent">.</span>Lab</span></div>
           <div className="header-divider" />
           <div className="document-title">
-            <span className="document-type">{isCad ? 'PART DESIGN' : 'ROBOT WORKCELL'}</span>
+            <span className="document-type">{openProjectName && <span className="document-project">{openProjectName} / </span>}{isCad ? 'PART DESIGN' : 'ROBOT WORKCELL'}</span>
             <h1>{isCad ? activePart.name : 'UR10e Collaborative Robot'}</h1>
           </div>
           <div className="header-actions">
@@ -1933,7 +2074,25 @@ export default function App() {
           </div>
         </div>
         <div className={`workbench ${inspectorVisible ? 'has-sidebar' : ''} ${partsShown ? 'has-parts' : ''}`} style={{ '--sidebar-width': `${sidebarWidth}px` }}>
-          {partsShown && <WorkspacePanel library={library} cad={isCad} locked={!ready || Boolean(preview) || adapterBuilding || stepImporting}
+          {partsShown && <WorkspacePanel workspace={workspace} onMode={switchWorkspace} listing={projectsShown} onListing={setProjectsShown} projects={desktop || !projects.length ? null : {
+            projects, locked: !ready || projectBusy || Boolean(preview) || adapterBuilding || stepImporting,
+            onOpen: switchProject, onNew: newProject, onOpenFile: () => openProject(),
+            onRename: (id, name) => changeProjects((kept) => kept.rename(id, name)),
+            onDuplicate: (id) => changeProjects(async (kept) => {
+              if (id === kept.current.id) await keepNow()
+              await kept.duplicate(id)
+            }),
+            onDelete: ({ id, name }) => {
+              if (window.confirm('Delete ' + name + ' from this browser? This cannot be undone.')) changeProjects((kept) => kept.remove(id))
+            },
+          }} library={library} programs={fillOpen(programs, { keys: taught, length: teachLength })}
+            onProgram={{
+              open: (id) => partAction(() => showProgram(id)),
+              create: (copyOf) => partAction(() => createProgram(copyOf)),
+              rename: (id, name) => partAction(() => editPrograms((all) => renameProgram(all, id, name), 'rename ' + findProgram(programs, id).name)),
+              remove: (id) => partAction(() => deleteProgram(id)),
+            }}
+            locked={!ready || Boolean(preview) || adapterBuilding || stepImporting}
             thumbs={Object.fromEntries(Object.entries(thumbs).map(([id, thumb]) => [id, thumb.url]))}
             onOpen={(id) => partAction(() => openPartById(id))}
             onCreate={(kind) => partAction(() => createPart(kind))}
@@ -2003,7 +2162,7 @@ export default function App() {
 
             {!lowerDockVisible ? null : workspace === 'service' ? <ServiceFooter joint={serviceJoint} /> : <Timeline frame={frame} playing={playing} setFrame={seek}
               setPlaying={(value) => value ? togglePlayback() : setPlaying(false)} lastFrame={lastFrame} canPlay={canPlay}
-              trackName={workspace === 'teach' ? 'Taught poses' : workspace === 'pick' ? 'Pick & place' : 'Joint motion'}
+              trackName={workspace === 'teach' ? openProgram(programs).name : workspace === 'pick' ? 'Pick & place' : 'Joint motion'}
               hits={workspace === 'teach' ? teachClearance?.collisions ?? [] : workspace === 'pick' ? clearance?.collisions ?? [] : []}
               markers={workspace === 'teach' ? shownTaught.map((key) => ({ ...key, name: key.motion === 'linear' ? 'Linear move' : 'Saved pose' })) : program}
             />}

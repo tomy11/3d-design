@@ -590,7 +590,7 @@ impl AssemblyLab {
     }
 
     #[tool(
-        description = "Read the current simulated UR10e pose, including J1–J6 in degrees and the tool center point in the controller base frame (as PolyScope shows it: mm and ZYX Euler degrees), and the taught program: its length, cycle time and poses with their motion and speed. Pick & Place reports the gripper TCP.",
+        description = "Read the current simulated UR10e pose, including J1–J6 in degrees and the tool center point in the controller base frame (as PolyScope shows it: mm and ZYX Euler degrees), the taught program open in Teach mode: its id, name, length, cycle time and poses with their motion and speed, and the list of the project's programs. Every program tool acts on the open program; the user opens another one in the workbench. Pick & Place reports the gripper TCP.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_robot_pose(&self) -> CallToolResult {

@@ -4,6 +4,7 @@ import { decodeTrace } from './trace-state.js'
 import { featureDefaults, validateFeatures } from './feature-spec.js'
 import { decodeLibrary, legacyIds } from './part-library.js'
 import { decodeStep } from './step-file.js'
+import { decodePrograms } from './robot-programs.js'
 
 export const PROJECT_EXTENSION = 'assemblylab'
 export const desktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
@@ -30,11 +31,11 @@ function download(data, name, type) {
 // A project as the text of its file.
 export const encodeProject = (project) => JSON.stringify({ format: 'assembly-lab', version: 1, ...project }, null, 2)
 
-export async function saveProject(document) {
+export async function saveProject(document, name) {
   // The limit files are opened with, so what is saved can be opened again.
   if (new Blob([document]).size > maxBytes) throw new Error('This project exceeds 16 MB. Delete imported parts or images to save it.')
   if (desktop) return command('save_project', { document })
-  download(document, 'assembly-lab.' + PROJECT_EXTENSION, 'application/json')
+  download(document, name || 'assembly-lab.' + PROJECT_EXTENSION, 'application/json')
   return true
 }
 
@@ -59,9 +60,9 @@ export async function writeExport(kind, data, stem, revision) {
 }
 
 // Saves a URScript program: a save dialog on the desktop, a download in the browser.
-export async function saveScript(script) {
+export async function saveScript(script, name) {
   if (desktop) return sendExport('save_script', 'script', script, 'ur10e-taught-program')
-  download(script, 'ur10e-taught-program.script', 'text/plain')
+  download(script, name, 'text/plain')
   return true
 }
 
@@ -99,12 +100,16 @@ export function decodeProject(source, { modes, parts, joints }) {
     grid, wireframe, snap, section, showAxes, explosion, service } = document
   // Projects from before the program length could change are 120 frames (4 s) long.
   const teachLength = document.teachLength ?? 120
-  clause(integer(teachLength, 30, 1800), 'Invalid taught program length.')
-  clause(modes.includes(workspace) && integer(frame, 0, workspace === 'pick' ? 240 : workspace === 'teach' ? teachLength : 120) && validAngles(pose), 'Invalid workspace or pose.')
-  clause(Array.isArray(taught) && taught.length <= teachLength + 1 && taught.every((key, index) =>
-    integer(key?.frame, 0, teachLength) && validAngles(key.angles) && [undefined, 'joint', 'linear'].includes(key.motion) &&
+  const validLength = (length) => integer(length, 30, 1800)
+  const validKeys = (keys, length) => Array.isArray(keys) && keys.length <= length + 1 && keys.every((key, index) =>
+    integer(key?.frame, 0, length) && validAngles(key.angles) && [undefined, 'joint', 'linear'].includes(key.motion) &&
     (key.speed === undefined || between(key.speed, 0.001, 5000)) &&
-    (!index || key.frame > taught[index - 1].frame)), 'Invalid taught timeline.')
+    (!index || key.frame > keys[index - 1].frame))
+  clause(validLength(teachLength), 'Invalid taught program length.')
+  clause(modes.includes(workspace) && integer(frame, 0, workspace === 'pick' ? 240 : workspace === 'teach' ? teachLength : 120) && validAngles(pose), 'Invalid workspace or pose.')
+  clause(validKeys(taught, teachLength), 'Invalid taught timeline.')
+  // Projects from before there could be several programs have only the taught one.
+  const programs = decodePrograms(document.programs, { keys: taught, length: teachLength }, (keys, length) => validLength(length) && validKeys(keys, length))
   clause(!validateAdapter(adapter), 'The project has invalid adapter dimensions.')
   clause(id(selected, parts) && id(isolated, parts) && ids(hidden, parts) && ids(expanded, parts), 'Invalid scene hierarchy.')
   clause(transforms && !Array.isArray(transforms) && typeof transforms === 'object' && Object.entries(transforms).every(([key, value]) =>
@@ -130,7 +135,7 @@ export function decodeProject(source, { modes, parts, joints }) {
   const library = document.library === undefined
     ? { ...decodeLibrary(undefined), active: legacyIds[cadSource], mounted: legacyIds[cadSource] }
     : decodeLibrary(document.library, decodePart)
-  return { ...document, teachLength, traced, library, features: document.features === undefined ? featureDefaults : { steps: document.features.steps, ...(document.features.material ? { material: document.features.material } : {}) }, pickTool: { mounted: pickTool.mounted, retarget: pickTool.retarget }, cadSource, adapter: Object.fromEntries(adapterFields.map(({ id: key }) => [key, adapter[key]])) }
+  return { ...document, teachLength, programs, traced, library, features: document.features === undefined ? featureDefaults : { steps: document.features.steps, ...(document.features.material ? { material: document.features.material } : {}) }, pickTool: { mounted: pickTool.mounted, retarget: pickTool.retarget }, cadSource, adapter: Object.fromEntries(adapterFields.map(({ id: key }) => [key, adapter[key]])) }
 }
 
 // One part's data in a project's part list, checked and in the form the workbench keeps it.
