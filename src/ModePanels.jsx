@@ -169,7 +169,7 @@ export function TeachPanels({ pose, setJoint, frame, keys, onSave, onDelete, onS
 }
 
 // A number typed over: Enter or leaving the field commits it, Escape puts it back. Blank commits null.
-function CommitInput({ value, onCommit, label, placeholder, disabled }) {
+export function CommitInput({ value, onCommit, label, placeholder, disabled }) {
   const [draft, setDraft] = useState(null)
   const shown = draft ?? (value === null ? '' : String(value))
   return <input className="timing-input" inputMode="decimal" aria-label={label} placeholder={placeholder} disabled={disabled} value={shown}

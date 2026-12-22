@@ -8,6 +8,7 @@ import { loadGripper, makePickCell, pinchOffset } from './pick-cell'
 import { boxObstacle, checkClearance, nodeObstacle } from './clearance'
 import { solvePose } from './ik'
 import { solveLinearMoves } from './motion'
+import { faceOf, fitMatrix, frameMatrix, pickTarget } from './flange-frame'
 import { createSketchOverlay } from './sketch-overlay'
 import modelNotice from '../public/models/ur10e-license.txt?raw'
 import gripperNotice from '../public/models/robotiq-license.txt?raw'
@@ -120,6 +121,27 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
   adapter.visible = false
   let displayedCadSource
   scene.add(adapter)
+  // On an imported flange: its mounting frame, the part fitted to it, and the face under the pointer
+  // while one is being picked (see flange-frame.js). They move with the flange, in metres like its mesh.
+  const flangeAxes = new T.AxesHelper(1)
+  flangeAxes.material.depthTest = false
+  flangeAxes.renderOrder = 15
+  flangeAxes.visible = false
+  flangeAxes.matrixAutoUpdate = false
+  flangeAxes.raycast = () => {}
+  const fitted = new T.Mesh(new T.BufferGeometry(), new T.MeshStandardMaterial({ color: '#d39a52', metalness: 0.35, roughness: 0.4, side: T.DoubleSide }))
+  fitted.name = 'Part fitted to the flange'
+  fitted.visible = false
+  fitted.matrixAutoUpdate = false
+  let fittedSource = null
+  let fittedWanted = false
+  const faceMark = new T.Mesh(new T.BufferGeometry(), new T.MeshBasicMaterial({ color: '#ffc85e', transparent: true, opacity: 0.6, side: T.DoubleSide,
+    depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }))
+  faceMark.visible = false
+  faceMark.raycast = () => {}
+  adapter.add(flangeAxes, fitted, faceMark)
+  // { step, faces, frame, onPick(face), onMiss(message) } while a face is being picked.
+  let facePick = null
   // In Pick & Place the CAD part can sit on the tool flange, between the flange and the gripper.
   const toolPart = new T.Mesh(new T.BufferGeometry(), adapter.material.clone())
   toolPart.name = 'Mounted CAD part'
@@ -548,8 +570,33 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
     const rect = renderer.domElement.getBoundingClientRect()
     return new T.Vector2((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2)
   }
+  // What the pointer means for the face being picked: { face } or { error }.
+  function faceUnder(event) {
+    raycaster.setFromCamera(ndcOf(event), camera)
+    const hit = raycaster.intersectObject(adapter, false).find(({ point }) => !renderer.clippingPlanes.length || sectionPlane.distanceToPoint(point) >= -0.000001)
+    const { origin, direction } = raycaster.ray
+    return pickTarget(facePick.step, {
+      faces: facePick.faces, hit: hit ? faceOf(facePick.faces, hit.faceIndex) : null,
+      ray: { origin: origin.toArray().map((value) => value * 1000), direction: direction.toArray() },
+    }, facePick.frame)
+  }
+  function markFace(face) {
+    const shown = faceMark.visible ? faceMark.userData.face : null
+    if (shown === face) return
+    faceMark.visible = Boolean(face)
+    faceMark.userData.face = face
+    if (face) {
+      const { attributes, index } = adapter.geometry
+      faceMark.geometry.dispose()
+      faceMark.geometry = new T.BufferGeometry()
+      faceMark.geometry.setAttribute('position', attributes.position)
+      faceMark.geometry.setIndex(new T.BufferAttribute(index.array.slice(face.start, face.start + face.count), 1))
+    }
+    dirty = true
+  }
   function sketchMove(event) {
     if (sketch.active()) sketch.pointer(ndcOf(event))
+    else if (facePick && !event.buttons) markFace(faceUnder(event).face ?? null)
   }
   function sketchKey(event) {
     if (!sketch.active() || event.target.closest?.('input, select, textarea')) return
@@ -575,6 +622,12 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
     const pointer = new T.Vector2((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2)
     if (sketch.active()) {
       sketch.click(pointer)
+      return
+    }
+    if (facePick) {
+      const { face, error } = faceUnder(event)
+      if (face) facePick.onPick(face)
+      else facePick.onMiss(error)
       return
     }
     raycaster.setFromCamera(pointer, camera)
@@ -717,12 +770,52 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       geometry.setIndex(new T.BufferAttribute(indices, 1))
       geometry.computeBoundingBox()
       geometry.computeBoundingSphere()
+      markFace(null)
       adapter.geometry.dispose()
       adapter.geometry = geometry
+      // The frame belonged to the part that was shown; setFlange follows for one that has its own.
+      flangeAxes.visible = fitted.visible = fittedWanted = false
       displayedCadSource = positions.length ? source : undefined
       referenceLook()
       if (workspace === 'cad' && fittingAdapter) view('perspective')
       fittingAdapter = false
+      dirty = true
+    },
+    // Shows a flange's frame and the part fitted to it, or neither with null. built is the fitted part's
+    // { mesh, turn } (turn stands a revolved part up, as on the tool flange), or null for none.
+    setFlange(flange, built) {
+      flangeAxes.visible = Boolean(flange)
+      fittedWanted = Boolean(flange && built?.mesh.positions.length)
+      if (flange) {
+        const metres = new T.Matrix4().makeScale(0.001, 0.001, 0.001)
+        const millimetres = new T.Matrix4().makeScale(1000, 1000, 1000)
+        const size = (adapter.geometry.boundingSphere?.radius ?? 0.05) * 600
+        flangeAxes.matrix.copy(metres).multiply(frameMatrix(flange.frame)).scale(new T.Vector3(size, size, size))
+        if (fittedWanted) {
+          if (fittedSource !== built.mesh) {
+            fittedSource = built.mesh
+            fitted.geometry.dispose()
+            fitted.geometry = new T.BufferGeometry()
+            fitted.geometry.setAttribute('position', new T.BufferAttribute(built.mesh.positions.slice(), 3))
+            fitted.geometry.setAttribute('normal', new T.BufferAttribute(built.mesh.normals.slice(), 3))
+            fitted.geometry.setIndex(new T.BufferAttribute(built.mesh.indices.slice(), 1))
+            if (built.turn) fitted.geometry.rotateX(Math.PI / 2)
+            fitted.geometry.computeBoundingBox()
+          }
+          const { min, max } = fitted.geometry.boundingBox
+          fitted.matrix.copy(metres).multiply(fitMatrix(flange, { low: min.z * 1000, high: max.z * 1000 })).multiply(millimetres)
+        }
+      }
+      fitted.visible = fittedWanted && !facePick
+      dirty = true
+    },
+    // Lets the user click a face of the shown part. The fitted part is hidden meanwhile, as it covers the
+    // mounting face. options: { step, faces, frame, onPick(face), onMiss(message) }, or null to stop.
+    setFacePick(options) {
+      facePick = options
+      if (!options) markFace(null)
+      fitted.visible = fittedWanted && !options
+      renderer.domElement.style.cursor = options || measuring ? 'crosshair' : ''
       dirty = true
     },
     // Starts drawing an outline on a sketch plane and turns the camera to face it. options are

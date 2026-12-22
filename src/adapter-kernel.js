@@ -3,7 +3,7 @@ import initCascade from 'replicad-opencascadejs'
 import cascadeWasm from 'replicad-opencascadejs/wasm?url'
 import { validateAdapter } from './adapter-spec'
 import { unpackStep } from './step-file'
-import { readStep } from './step-kernel'
+import { readFaces, readStep } from './step-kernel'
 import { clipToAxis, validateTrace } from './trace-spec'
 import { featureLabels, holeCuts, patternCopies, validateFeatures } from './feature-spec'
 
@@ -43,13 +43,15 @@ export async function runAdapter(action, dimensions) {
   }
 }
 
-async function output(action, solid, tolerance = 0.035) {
+async function output(action, solid, { tolerance = 0.035, faces = false } = {}) {
   if (action === 'step') return await solid.blobSTEP().text()
-  const { vertices, normals, triangles } = solid.mesh({ tolerance, angularTolerance: 0.15 })
+  const mesh = solid.mesh({ tolerance, angularTolerance: 0.15 })
+  const { vertices, normals, triangles } = mesh
   // Volume (mm³) and surface area (mm²) come from the exact solid, not the mesh.
   return {
     positions: Float32Array.from(vertices, (value) => value / 1000), normals: Float32Array.from(normals), indices: Uint32Array.from(triangles),
     volume: measureVolume(solid), area: measureArea(solid),
+    ...(faces && { faces: readFaces(solid, mesh) }),
   }
 }
 
@@ -175,7 +177,7 @@ export async function runTrace(action, spec) {
 }
 
 // An imported STEP file (see step-file.js). Its STEP export is the file as it was imported. The mesh
-// comes with the unit the file was written in and the solid's exact size in mm.
+// comes with the unit the file was written in, the solid's exact size in mm and its faces for picking.
 export async function runStep(action, data) {
   const bytes = await unpackStep(data)
   if (action === 'step') return new TextDecoder().decode(bytes)
@@ -185,7 +187,7 @@ export async function runStep(action, data) {
     const [low, high] = solid.boundingBox.bounds
     const size = high.map((value, axis) => Math.round((value - low[axis]) * 1000) / 1000)
     // Large parts get a coarser mesh, so a robot base does not take as many triangles as a hundred flanges.
-    const mesh = await output(action, solid, Math.max(0.035, Math.hypot(...size) / 4000))
+    const mesh = await output(action, solid, { tolerance: Math.max(0.035, Math.hypot(...size) / 4000), faces: true })
     if (!mesh.indices.length || !(mesh.volume > 0)) throw new Error('The solid in the STEP file is not closed.')
     return { ...mesh, size, unit }
   } finally {

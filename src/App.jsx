@@ -27,10 +27,11 @@ import { taughtUrscript } from './urscript'
 import { createViewport } from './viewport'
 import { WorkspacePanel } from './WorkspacePanel'
 import { partThumbnail } from './part-thumbnail'
-import { StepPanel } from './StepPanel'
+import { FlangePanel, StepPanel } from './StepPanel'
+import { blankFit, pickFrame, pickSteps } from './flange-frame'
 import { packStep, stepLimit, stepPartName } from './step-file'
 import { traceToSpec } from './trace'
-import { addPart, blankPart, changedKinds, encodeLibrary, defaultLibrary, fillData, findPart, freeName, kindLabels, legacyIds, openPart, partData, removePart, renamePart } from './part-library'
+import { addPart, blankPart, changedKinds, encodeLibrary, defaultLibrary, fillData, findPart, freeName, kindLabels, legacyIds, openPart, partData, removePart, renamePart, setFlange } from './part-library'
 import { changeMove, moveTimings, retimeKeys, saveKeyframe, teachLimits } from './motion'
 
 // The trace workbench (image tracing, straightening, mesh tools) loads the first time it is opened.
@@ -110,6 +111,11 @@ export default function App() {
   const stepData = cadSource === 'step' ? activePart.data : null
   const [stepShown, setStepShown] = useState({ data: null, mesh: null })
   const [stepImporting, setStepImporting] = useState(false)
+  // The shown STEP part's mounting frame (see flange-frame.js), the step being picked in the viewport,
+  // and the mesh of the part fitted to it: { key, built, error }.
+  const flange = (cadSource === 'step' && activePart.flange) || null
+  const [flangePick, setFlangePick] = useState(null)
+  const [fitted, setFitted] = useState({ key: null, built: null, error: '' })
   const cadBuilding = cadMeshBuilding || (cadSource === 'adapter' && adapterBuilding)
   const [stepExporting, setStepExporting] = useState(false)
   const [snap, setSnap] = useState(false)
@@ -762,7 +768,7 @@ export default function App() {
   function createPart(kind, { name, copyOf, via = '' } = {}) {
     const source = copyOf ? findPart(libraryRef.current, copyOf) : null
     const after = editLibrary((filled) => addPart(filled, source
-      ? { kind: source.kind, name: name ?? freeCopyName(filled, source.name), data: partData(filled, source.id, livePart) }
+      ? { kind: source.kind, name: name ?? freeCopyName(filled, source.name), data: partData(filled, source.id, livePart), flange: source.flange }
       : { kind, name, data: blankPart(kind) }), (source ? 'duplicate ' + source.name : 'new ' + kindLabels[kind].toLowerCase()) + via)
     switchWorkspace('cad')
     return findPart(after, after.active)
@@ -789,6 +795,27 @@ export default function App() {
       setStepImporting(false)
       setProjectBusy(false)
     }
+  }
+
+  // A clicked face sets one step of the shown flange's frame, and the next step follows.
+  function pickFlangeFace(face) {
+    const part = findPart(libraryRef.current, libraryRef.current.active)
+    const step = part.flange ? flangePick : 'face'
+    const frame = pickFrame(step, face, part.flange?.frame)
+    const fit = part.flange?.fit ?? { ...blankFit, part: libraryRef.current.current.adapter }
+    editLibrary((filled) => setFlange(filled, part.id, { frame, fit }), 'flange ' + step)
+    setFlangePick(pickSteps[pickSteps.indexOf(step) + 1] ?? null)
+    setNotice('')
+  }
+
+  function changeFit(change) {
+    const part = findPart(libraryRef.current, libraryRef.current.active)
+    if (part.flange) editLibrary((filled) => setFlange(filled, part.id, { ...part.flange, fit: { ...part.flange.fit, ...change } }), 'fitted part')
+  }
+
+  function clearFlange() {
+    setFlangePick(null)
+    editLibrary((filled) => setFlange(filled, filled.active, null), 'clear flange frame')
   }
 
   function freeCopyName(library, name) {
@@ -850,6 +877,13 @@ export default function App() {
       return {
         ...named({ revision, units: 'mm' }, part), open: libraryRef.current.current.step === part.id, file: part.data.file, file_unit: read.unit,
         size_mm: read.size, volume_mm3: Math.round(read.volume * 10) / 10, area_mm2: Math.round(read.area * 10) / 10,
+        // Where parts mount on it and what is fitted there, both set in the workbench. mm and unit vectors
+        // in the file's own coordinates.
+        flange: part.flange ? {
+          origin_mm: part.flange.frame.origin, normal: part.flange.frame.z, x_direction: part.flange.frame.x,
+          centre_from: part.flange.frame.centre, direction_from: part.flange.frame.direction,
+          fitted: part.flange.fit.part && { id: part.flange.fit.part, turn_deg: part.flange.fit.turn, upside_down: part.flange.fit.flip, gap_mm: part.flange.fit.gap },
+        } : null,
         note: 'An imported STEP file cannot be edited.',
       }
     }
@@ -1420,6 +1454,40 @@ export default function App() {
     })
     return () => { current = false }
   }, [ready, workspace, dimensions, adapterMesh, previewMesh, previewFeatureMesh, library.active, cadSource, stepData, traceSpec, features])
+  // The part fitted to the shown flange: built when it or its data changes, then placed by its frame.
+  const fittedPart = flange?.fit.part ? findPart(library, flange.fit.part) : null
+  const fittedKey = workspace === 'cad' && fittedPart ? thumbKey(fittedPart) : null
+  useEffect(() => {
+    if (!ready || !fittedPart || workspace !== 'cad') return
+    let current = true
+    const show = (built, error = '') => { if (current) setFitted({ key: fittedKey, built, error }) }
+    partMesh(fittedPart.id).then((built) => show(built, built ? '' : fittedPart.name + ' has nothing to show yet.'))
+      .catch((failure) => show(null, fittedPart.name + ' could not be built. ' + (failure?.message ?? String(failure))))
+    return () => { current = false }
+  }, [ready, workspace, fittedPart?.id, fittedKey])
+  useEffect(() => {
+    if (!ready || workspace !== 'cad' || stepShown.data !== stepData) return
+    viewport.current?.setFlange(flange, fittedKey && fitted.key === fittedKey ? fitted.built : null)
+  }, [ready, workspace, stepData, stepShown, flange, fitted, fittedKey])
+  const flangeFaces = stepData && stepShown.data === stepData ? stepShown.mesh.faces : null
+  const pickingFlange = Boolean(flangePick && flangeFaces && workspace === 'cad' && !measure && !preview)
+  useEffect(() => { setFlangePick(null) }, [library.active, workspace, measure])
+  useEffect(() => {
+    if (!pickingFlange) return
+    viewport.current?.setFacePick({
+      step: flange ? flangePick : 'face', faces: flangeFaces, frame: flange?.frame ?? null, onPick: pickFlangeFace, onMiss: setNotice,
+    })
+    const stop = (event) => {
+      if (event.key !== 'Escape') return
+      event.stopImmediatePropagation()
+      setFlangePick(null)
+    }
+    window.addEventListener('keydown', stop, { capture: true })
+    return () => {
+      window.removeEventListener('keydown', stop, { capture: true })
+      viewport.current?.setFacePick(null)
+    }
+  }, [pickingFlange, flangePick, flange, flangeFaces])
   // Pictures for the parts not drawn yet, one at a time while the Workspace list is open.
   const partsShown = partsPanel && !focused
   useEffect(() => {
@@ -1689,6 +1757,9 @@ export default function App() {
               building={cadBuilding || !ready} exporting={stepExporting} error={cadError} locked={Boolean(preview)} />}
             {workspace === 'cad' && stepData && <StepPanel data={stepData} info={stepShown.data === stepData ? stepShown.mesh : null} onExport={exportAdapter}
               building={cadBuilding || !ready} exporting={stepExporting} error={cadError} />}
+            {workspace === 'cad' && stepData && <FlangePanel flange={flange} picking={flangePick && !flange ? 'face' : flangePick} ready={Boolean(flangeFaces)} locked={Boolean(preview) || stepImporting}
+              onPick={(step) => { setMeasure(false); setFlangePick(step) }} onFit={(change) => partAction(() => changeFit(change))} onClear={() => partAction(clearFlange)}
+              parts={library.parts.filter((part) => part.id !== library.active)} missing={fitted.key === fittedKey ? fitted.error : ''} />}
             {traceOpened && <div hidden={workspace !== 'cad' || cadSource !== 'trace'}>
               <Suspense fallback={<p className="mode-copy">Loading trace tools…</p>}>
                 <TracePanel {...traced.panelProps} onBuild={traced.build} onExport={exportAdapter} building={cadBuilding || !ready} exporting={stepExporting}

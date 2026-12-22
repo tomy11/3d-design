@@ -1,6 +1,7 @@
 import { adapterDefaults } from './adapter-spec.js'
 import { emptyTrace } from './trace-state.js'
 import { stepBudget } from './step-file.js'
+import { checkFlange } from './flange-frame.js'
 
 // The project's parts: any number of flange adapters, step-built parts, traced parts and imported STEP
 // files. Each kind
@@ -13,6 +14,8 @@ import { stepBudget } from './step-file.js'
 //   null when the project has no part of that kind), active, mounted }.
 // data: adapter dimensions, a feature spec { steps, material? }, a trace { trace, images }, or a
 //   STEP file { file, bytes, gzip } (see step-file.js).
+// A STEP part may also have flange, its mounting frame and the part set against it (see flange-frame.js).
+// It is kept beside the data, so the solid is not read again when it changes.
 
 // The kinds with an editor. Only these can be started blank.
 export const editorKinds = ['adapter', 'feature', 'trace']
@@ -100,7 +103,7 @@ export function openPart(library, id) {
 }
 
 // Adds a part and opens it. data is required; the name is made free when not given.
-export function addPart(library, { kind, name, data }) {
+export function addPart(library, { kind, name, data, flange }) {
   if (!partKinds.includes(kind)) throw new Error('kind must be adapter, feature, trace or step.')
   if (library.parts.length >= partLimit) throw new Error('A project holds at most ' + partLimit + ' parts. Delete one to add another.')
   const stored = library.parts.reduce((sum, part) => sum + (part.kind === 'step' ? part.data.gzip.length : 0), 0)
@@ -108,8 +111,18 @@ export function addPart(library, { kind, name, data }) {
     throw new Error('A project holds at most ' + stepBudget / 1024 / 1024 + ' MB of compressed STEP files. Delete one to add another.')
   }
   const id = nextPartId(library.parts)
-  const part = { id, name: name === undefined ? freeName(library.parts, defaultNames[kind]) : checkName(name), kind, data }
+  const part = { id, name: name === undefined ? freeName(library.parts, defaultNames[kind]) : checkName(name), kind, data, ...(flange && { flange }) }
   return openPart({ ...library, parts: [...library.parts, part] }, id)
+}
+
+// Sets or, with null, clears a STEP part's mounting frame and fitted part.
+export function setFlange(library, id, flange) {
+  const part = findPart(library, id)
+  if (part?.kind !== 'step') throw new Error('Only a STEP part has a flange frame.')
+  const { flange: _old, ...rest } = part
+  if (flange?.fit.part === id) throw new Error('A flange cannot be fitted to itself.')
+  const next = flange ? { ...rest, flange: checkFlange(flange, (other) => Boolean(findPart(library, other))) } : rest
+  return { ...library, parts: library.parts.map((item) => item.id === id ? next : item) }
 }
 
 export function renamePart(library, id, name) {
@@ -119,13 +132,15 @@ export function renamePart(library, id, name) {
 }
 
 // Removes a part. The last part cannot be removed. When it was current for its kind, the next part of
-// that kind becomes current; when it was active or mounted, the part that takes over is.
+// that kind becomes current; when it was active or mounted, the part that takes over is. A flange it was
+// fitted to keeps its frame.
 export function removePart(library, id) {
   const part = findPart(library, id)
   if (!part) throw new Error('No part has the id ' + id + '.')
   if (library.parts.length === 1) throw new Error('A project keeps at least one part.')
   const index = library.parts.indexOf(part)
   const parts = library.parts.filter((item) => item.id !== id)
+    .map((item) => item.flange?.fit.part === id ? { ...item, flange: { ...item.flange, fit: { ...item.flange.fit, part: null } } } : item)
   const sameKind = parts.filter((item) => item.kind === part.kind)
   const current = { ...library.current }
   if (current[part.kind] === id) {
@@ -152,6 +167,7 @@ export function encodeLibrary(library, encode = (kind, data) => data) {
     parts: library.parts.map((part) => ({
       id: part.id, name: part.name, kind: part.kind,
       data: storedOutside(part.kind, part.id, library.current) ? null : encode(part.kind, part.data),
+      ...(part.flange && { flange: part.flange }),
     })),
     current: library.current, active: library.active, mounted: library.mounted,
   }
@@ -182,7 +198,11 @@ export function decodeLibrary(value, decode) {
     if (!outside) {
       try { data = decode(part.kind, part.data) } catch (error) { fail(name + ': ' + error.message) }
     }
-    return { id: part.id, name, kind: part.kind, data }
+    let flange
+    if (part.kind === 'step' && part.flange !== undefined) {
+      try { flange = checkFlange(part.flange, (other) => other !== part.id && value.parts.some((item) => item?.id === other)) } catch (error) { fail(name + ': ' + error.message) }
+    }
+    return { id: part.id, name, kind: part.kind, data, ...(flange && { flange }) }
   })
   for (const kind of partKinds) {
     const id = current[kind]
