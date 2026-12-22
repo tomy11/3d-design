@@ -37,7 +37,7 @@ export function readStep(bytes) {
   return { solid: solids[0], unit: stepLengthUnit(new TextDecoder('latin1').decode(bytes)) }
 }
 
-// The faces of a solid for picking (see flange-frame.js), exact from the solid rather than its mesh.
+// The faces of a solid for picking (see flange-frame.js) and finding holes (see hole-check.js), exact from the solid rather than its mesh.
 // mesh is replicad's: { vertices, triangles, faceGroups }, in mm.
 export function readFaces(solid, { vertices, triangles, faceGroups }) {
   const oc = getOC()
@@ -58,7 +58,8 @@ export function readFaces(solid, { vertices, triangles, faceGroups }) {
       const surface = new oc.BRepAdaptor_Surface(face.wrapped, true)
       const cylinder = surface.Cylinder()
       const axis = cylinder.Axis()
-      known.set(face.hashCode, { type: 'cylinder', point: tuple(axis.Location()), direction: tuple(axis.Direction()), radius: cylinder.Radius() })
+      known.set(face.hashCode, { type: 'cylinder', point: tuple(axis.Location()), direction: tuple(axis.Direction()), radius: cylinder.Radius(),
+        sweep: Math.abs(surface.LastUParameter() - surface.FirstUParameter()) })
       for (const item of [axis, cylinder, surface]) item.delete()
     }
     face.delete()
@@ -73,6 +74,16 @@ export function readFaces(solid, { vertices, triangles, faceGroups }) {
       from = Math.min(from, along)
       to = Math.max(to, along)
     }
-    return { start, count, ...face, from, to }
+    // The wall of a hole faces its axis; that of a shaft faces away. Triangles wind outwards.
+    let inward = 0
+    for (let at = start; at < start + count; at += 3) {
+      const [a, b, c] = [0, 1, 2].map((corner) => vertices.slice(triangles[at + corner] * 3, triangles[at + corner] * 3 + 3))
+      const [u, v] = [b, c].map((point) => point.map((value, axis) => value - a[axis]))
+      const middle = a.map((value, axis) => (value + b[axis] + c[axis]) / 3 - face.point[axis])
+      const along = middle.reduce((sum, value, axis) => sum + value * face.direction[axis], 0)
+      const out = middle.map((value, axis) => value - along * face.direction[axis])
+      inward -= (u[1] * v[2] - u[2] * v[1]) * out[0] + (u[2] * v[0] - u[0] * v[2]) * out[1] + (u[0] * v[1] - u[1] * v[0]) * out[2]
+    }
+    return { start, count, ...face, from, to, hole: inward > 0 }
   })
 }

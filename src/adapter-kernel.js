@@ -43,7 +43,7 @@ export async function runAdapter(action, dimensions) {
   }
 }
 
-async function output(action, solid, { tolerance = 0.035, faces = false } = {}) {
+async function output(action, solid, tolerance = 0.035) {
   if (action === 'step') return await solid.blobSTEP().text()
   const mesh = solid.mesh({ tolerance, angularTolerance: 0.15 })
   const { vertices, normals, triangles } = mesh
@@ -51,7 +51,7 @@ async function output(action, solid, { tolerance = 0.035, faces = false } = {}) 
   return {
     positions: Float32Array.from(vertices, (value) => value / 1000), normals: Float32Array.from(normals), indices: Uint32Array.from(triangles),
     volume: measureVolume(solid), area: measureArea(solid),
-    ...(faces && { faces: readFaces(solid, mesh) }),
+    faces: readFaces(solid, mesh),
   }
 }
 
@@ -177,7 +177,7 @@ export async function runTrace(action, spec) {
 }
 
 // An imported STEP file (see step-file.js). Its STEP export is the file as it was imported. The mesh
-// comes with the unit the file was written in, the solid's exact size in mm and its faces for picking.
+// comes with the unit the file was written in and the solid's exact size in mm.
 export async function runStep(action, data) {
   const bytes = await unpackStep(data)
   if (action === 'step') return new TextDecoder().decode(bytes)
@@ -187,7 +187,7 @@ export async function runStep(action, data) {
     const [low, high] = solid.boundingBox.bounds
     const size = high.map((value, axis) => Math.round((value - low[axis]) * 1000) / 1000)
     // Large parts get a coarser mesh, so a robot base does not take as many triangles as a hundred flanges.
-    const mesh = await output(action, solid, { tolerance: Math.max(0.035, Math.hypot(...size) / 4000), faces: true })
+    const mesh = await output(action, solid, Math.max(0.035, Math.hypot(...size) / 4000))
     if (!mesh.indices.length || !(mesh.volume > 0)) throw new Error('The solid in the STEP file is not closed.')
     return { ...mesh, size, unit }
   } finally {

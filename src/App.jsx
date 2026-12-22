@@ -27,7 +27,8 @@ import { taughtUrscript } from './urscript'
 import { createViewport } from './viewport'
 import { WorkspacePanel } from './WorkspacePanel'
 import { partThumbnail } from './part-thumbnail'
-import { FlangePanel, StepPanel } from './StepPanel'
+import { FlangePanel, HolePanel, StepPanel, holeColors } from './StepPanel'
+import { blankHoles, compareHoles, movePicked, pickAlike, toggleHole } from './hole-check'
 import { blankFit, pickFrame, pickSteps } from './flange-frame'
 import { packStep, stepLimit, stepPartName } from './step-file'
 import { traceToSpec } from './trace'
@@ -798,12 +799,19 @@ export default function App() {
   }
 
   // A clicked face sets one step of the shown flange's frame, and the next step follows.
-  function pickFlangeFace(face) {
+  function pickFlangeFace(face, hole) {
     const part = findPart(libraryRef.current, libraryRef.current.active)
+    if (hole) {
+      changeHoles({ picked: toggleHole(part.flange.holes.picked, hole) })
+      setNotice('')
+      return
+    }
     const step = part.flange ? flangePick : 'face'
     const frame = pickFrame(step, face, part.flange?.frame)
     const fit = part.flange?.fit ?? { ...blankFit, part: libraryRef.current.current.adapter }
-    editLibrary((filled) => setFlange(filled, part.id, { frame, fit }), 'flange ' + step)
+    let holes = part.flange?.holes ?? blankHoles
+    if (step === 'face') holes = { ...holes, picked: movePicked(holes.picked, flangeFaces, frame) }
+    editLibrary((filled) => setFlange(filled, part.id, { frame, fit, holes }), 'flange ' + step)
     setFlangePick(pickSteps[pickSteps.indexOf(step) + 1] ?? null)
     setNotice('')
   }
@@ -811,6 +819,35 @@ export default function App() {
   function changeFit(change) {
     const part = findPart(libraryRef.current, libraryRef.current.active)
     if (part.flange) editLibrary((filled) => setFlange(filled, part.id, { ...part.flange, fit: { ...part.flange.fit, ...change } }), 'fitted part')
+  }
+
+  function changeHoles(change) {
+    const part = findPart(libraryRef.current, libraryRef.current.active)
+    if (part.flange) editLibrary((filled) => setFlange(filled, part.id, { ...part.flange, holes: { ...part.flange.holes, ...change } }), 'checked holes')
+  }
+
+  // The hole check of a STEP part for get_body: null until holes are picked. Rows without a partner have
+  // no measurements; result is null when no part is fitted or it cannot be built.
+  async function readHoleCheck({ frame, fit, holes }) {
+    if (!holes.picked.length) return null
+    const round = (value, places = 4) => Number(value.toFixed(places)) + 0
+    const describe = ({ point, radius }) => ({ diameter_mm: round(radius * 2), centre_mm: point.map((value) => round(value)) })
+    const check = { centre_tolerance_mm: holes.centre, axis_tolerance_deg: holes.angle, picked: holes.picked.map(describe), result: null, problem: null }
+    if (!fit.part) return check
+    try {
+      const built = await partMesh(fit.part)
+      if (!built) return { ...check, problem: 'The fitted part has nothing to build yet.' }
+      const { rows, extra, ok } = compareHoles({ frame, fit, holes }, built)
+      check.result = {
+        ok, unmatched_part_holes: extra.map(describe),
+        holes: rows.map(({ state, match, offset, shift, tilt }, index) => ({
+          hole: index + 1, state, part_hole: match && describe(match), offset_mm: match && round(offset), shift_xy_mm: match && shift.map((value) => round(value)), axis_deg: match && round(tilt),
+        })),
+      }
+    } catch (cause) {
+      check.problem = 'The fitted part could not be built. ' + (cause?.message ?? String(cause))
+    }
+    return check
   }
 
   function clearFlange() {
@@ -883,6 +920,7 @@ export default function App() {
           origin_mm: part.flange.frame.origin, normal: part.flange.frame.z, x_direction: part.flange.frame.x,
           centre_from: part.flange.frame.centre, direction_from: part.flange.frame.direction,
           fitted: part.flange.fit.part && { id: part.flange.fit.part, turn_deg: part.flange.fit.turn, upside_down: part.flange.fit.flip, gap_mm: part.flange.fit.gap },
+          hole_check: await readHoleCheck(part.flange),
         } : null,
         note: 'An imported STEP file cannot be edited.',
       }
@@ -1470,6 +1508,17 @@ export default function App() {
     viewport.current?.setFlange(flange, fittedKey && fitted.key === fittedKey ? fitted.built : null)
   }, [ready, workspace, stepData, stepShown, flange, fitted, fittedKey])
   const flangeFaces = stepData && stepShown.data === stepData ? stepShown.mesh.faces : null
+  const holeCheck = useMemo(() => flange?.holes.picked.length && fittedKey && fitted.key === fittedKey && fitted.built ? compareHoles(flange, fitted.built) : null, [flange, fitted, fittedKey])
+  useEffect(() => {
+    if (!ready || workspace !== 'cad' || stepShown.data !== stepData) return
+    const mark = (hole, index, state, text, match = null) => ({ hole, match, color: holeColors[state], text: (index === null ? '' : index + 1 + '  ') + text })
+    const size = ({ radius }) => 'Ø' + Number((radius * 2).toFixed(2))
+    viewport.current?.setHoleMarks(!flange ? [] : !holeCheck || flangePick === 'holes' ? flange.holes.picked.map((hole, index) => mark(hole, index, 'picked', size(hole))) : [
+      ...holeCheck.extra.map((hole) => ({ ...mark(hole, null, 'extra', size(hole) + ' extra'), below: true })),
+      ...holeCheck.rows.map(({ hole, state, match, offset, tilt }, index) => state === 'missing' ? mark(hole, index, state, 'no hole')
+        : mark(hole, index, state, offset.toFixed(2) + ' mm' + (tilt > flange.holes.angle ? ' / ' + tilt.toFixed(2) + '°' : ''), state === 'off' ? match : null)),
+    ], Boolean(holeCheck))
+  }, [ready, workspace, stepData, stepShown, flange, holeCheck, flangePick])
   const pickingFlange = Boolean(flangePick && flangeFaces && workspace === 'cad' && !measure && !preview)
   useEffect(() => { setFlangePick(null) }, [library.active, workspace, measure])
   useEffect(() => {
@@ -1760,6 +1809,9 @@ export default function App() {
             {workspace === 'cad' && stepData && <FlangePanel flange={flange} picking={flangePick && !flange ? 'face' : flangePick} ready={Boolean(flangeFaces)} locked={Boolean(preview) || stepImporting}
               onPick={(step) => { setMeasure(false); setFlangePick(step) }} onFit={(change) => partAction(() => changeFit(change))} onClear={() => partAction(clearFlange)}
               parts={library.parts.filter((part) => part.id !== library.active)} missing={fitted.key === fittedKey ? fitted.error : ''} />}
+            {workspace === 'cad' && stepData && flange && <HolePanel holes={flange.holes} result={holeCheck} picking={flangePick === 'holes'} ready={Boolean(flangeFaces)} locked={Boolean(preview) || stepImporting}
+              onPick={(on) => { setMeasure(false); setFlangePick(on ? 'holes' : null) }} onAlike={() => partAction(() => changeHoles({ picked: pickAlike(flange.holes.picked, flangeFaces, flange.frame) }))}
+              onChange={(change) => partAction(() => changeHoles(change))} partName={fittedPart?.name} />}
             {traceOpened && <div hidden={workspace !== 'cad' || cadSource !== 'trace'}>
               <Suspense fallback={<p className="mode-copy">Loading trace tools…</p>}>
                 <TracePanel {...traced.panelProps} onBuild={traced.build} onExport={exportAdapter} building={cadBuilding || !ready} exporting={stepExporting}

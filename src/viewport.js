@@ -9,6 +9,7 @@ import { boxObstacle, checkClearance, nodeObstacle } from './clearance'
 import { solvePose } from './ik'
 import { solveLinearMoves } from './motion'
 import { faceOf, fitMatrix, frameMatrix, pickTarget } from './flange-frame'
+import { builtExtent } from './hole-check'
 import { createSketchOverlay } from './sketch-overlay'
 import modelNotice from '../public/models/ur10e-license.txt?raw'
 import gripperNotice from '../public/models/robotiq-license.txt?raw'
@@ -139,7 +140,56 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
     depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }))
   faceMark.visible = false
   faceMark.raycast = () => {}
-  adapter.add(flangeAxes, fitted, faceMark)
+  // The hole check drawn over the flange: a ring round each hole, a line to where its partner sits, and
+  // what was measured. It shows through the fitted part, which would cover it.
+  const holeMarks = new T.Group()
+  adapter.add(flangeAxes, fitted, faceMark, holeMarks)
+  const ringGeometry = new T.RingGeometry(1, 1.22, 64)
+  function clearHoleMarks() {
+    for (const mark of holeMarks.children) {
+      if (mark.geometry !== ringGeometry && !mark.isSprite) mark.geometry.dispose()
+      mark.material.map?.dispose()
+      mark.material.dispose()
+    }
+    holeMarks.clear()
+  }
+  function addHoleMark(mark, order) {
+    mark.renderOrder = order
+    mark.raycast = () => {}
+    holeMarks.add(mark)
+  }
+  const overlay = (color) => ({ color, depthTest: false, transparent: true })
+  function holeRing({ point, direction, radius }, color) {
+    const ring = new T.Mesh(ringGeometry, new T.MeshBasicMaterial({ ...overlay(color), side: T.DoubleSide, toneMapped: false }))
+    ring.position.set(...point).divideScalar(1000)
+    ring.quaternion.setFromUnitVectors(new T.Vector3(0, 0, 1), new T.Vector3(...direction))
+    ring.scale.setScalar(radius / 1000)
+    addHoleMark(ring, 16)
+  }
+  // The same size on screen at any zoom, just above the hole, or below it.
+  function holeLabel({ point }, text, color, below) {
+    const canvas = document.createElement('canvas')
+    const context = canvas.getContext('2d')
+    const font = '600 30px system-ui, sans-serif'
+    context.font = font
+    canvas.width = Math.ceil(context.measureText(text).width) + 24
+    canvas.height = 44
+    context.font = font
+    context.fillStyle = 'rgba(16, 21, 31, 0.88)'
+    context.beginPath()
+    context.roundRect(0, 0, canvas.width, canvas.height, 10)
+    context.fill()
+    context.fillStyle = color
+    context.textBaseline = 'middle'
+    context.fillText(text, 12, 23)
+    const map = new T.CanvasTexture(canvas)
+    map.colorSpace = T.SRGBColorSpace
+    const label = new T.Sprite(new T.SpriteMaterial({ map, depthTest: false, sizeAttenuation: false, toneMapped: false }))
+    label.position.set(...point).divideScalar(1000)
+    label.center.set(0.5, below ? 1.35 : -0.35)
+    label.scale.set(canvas.width / canvas.height * 0.024, 0.024, 1)
+    addHoleMark(label, 17)
+  }
   // { step, faces, frame, onPick(face), onMiss(message) } while a face is being picked.
   let facePick = null
   // In Pick & Place the CAD part can sit on the tool flange, between the flange and the gripper.
@@ -625,8 +675,8 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       return
     }
     if (facePick) {
-      const { face, error } = faceUnder(event)
-      if (face) facePick.onPick(face)
+      const { face, hole, error } = faceUnder(event)
+      if (face) facePick.onPick(face, hole)
       else facePick.onMiss(error)
       return
     }
@@ -775,6 +825,7 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
       adapter.geometry = geometry
       // The frame belonged to the part that was shown; setFlange follows for one that has its own.
       flangeAxes.visible = fitted.visible = fittedWanted = false
+      clearHoleMarks()
       displayedCadSource = positions.length ? source : undefined
       referenceLook()
       if (workspace === 'cad' && fittingAdapter) view('perspective')
@@ -800,17 +851,38 @@ export async function createViewport(element, { onSelect, onSelectDrive, onChang
             fitted.geometry.setAttribute('normal', new T.BufferAttribute(built.mesh.normals.slice(), 3))
             fitted.geometry.setIndex(new T.BufferAttribute(built.mesh.indices.slice(), 1))
             if (built.turn) fitted.geometry.rotateX(Math.PI / 2)
-            fitted.geometry.computeBoundingBox()
           }
-          const { min, max } = fitted.geometry.boundingBox
-          fitted.matrix.copy(metres).multiply(fitMatrix(flange, { low: min.z * 1000, high: max.z * 1000 })).multiply(millimetres)
+          fitted.matrix.copy(metres).multiply(fitMatrix(flange, builtExtent(built))).multiply(millimetres)
         }
       }
       fitted.visible = fittedWanted && !facePick
       dirty = true
     },
+    // Draws the hole check: [{ hole, match, text, color, below }], hole and match as compareHoles gives them. match,
+    // where the fitted part's hole is instead, may be null, and below puts the text under the hole.
+    // The marks lie in the mounting face, so with seeThrough the fitted part shows the flange holes under them.
+    setHoleMarks(marks, seeThrough) {
+      clearHoleMarks()
+      fitted.material.opacity = seeThrough ? 0.4 : 1
+      if (fitted.material.transparent !== seeThrough) {
+        fitted.material.transparent = seeThrough
+        // Its underside lies on the mounting face and would flicker with it.
+        fitted.material.side = seeThrough ? T.FrontSide : T.DoubleSide
+        fitted.material.needsUpdate = true
+      }
+      for (const { hole, match, text, color, below } of marks) {
+        holeRing(hole, color)
+        if (match) {
+          holeRing(match, '#ffffff')
+          const line = new T.BufferGeometry().setFromPoints([hole, match].map(({ point }) => new T.Vector3(...point).divideScalar(1000)))
+          addHoleMark(new T.Line(line, new T.LineBasicMaterial(overlay(color))), 16)
+        }
+        holeLabel(hole, text, color, below)
+      }
+      dirty = true
+    },
     // Lets the user click a face of the shown part. The fitted part is hidden meanwhile, as it covers the
-    // mounting face. options: { step, faces, frame, onPick(face), onMiss(message) }, or null to stop.
+    // mounting face. options: { step, faces, frame, onPick(face, hole), onMiss(message) }, or null to stop.
     setFacePick(options) {
       facePick = options
       if (!options) markFace(null)

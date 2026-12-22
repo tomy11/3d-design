@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { blankHoles, checkHoles, pickHole } from './hole-check.js'
 
 // The mounting frame of an imported flange, and a part set against it. Everything is in millimetres in
 // the STEP file's own coordinates.
@@ -8,11 +9,12 @@ import * as T from 'three'
 //   the middle of the face, or 'cylinder') and direction where x did ('default', 'cylinder' or 'side').
 // fit: { part, turn, flip, gap }: the id of the part set against the flange (null for none), turned
 //   about z in degrees, upside down or not, and gap mm off the face.
-// A STEP part keeps both as part.flange = { frame, fit }.
+// A STEP part keeps both as part.flange = { frame, fit, holes }; holes are the ones checked (see hole-check.js).
 //
 // faces: from the kernel, [{ start, count, type, point, direction, radius?, from?, to? }]. start and
 //   count are its place in the mesh index; type is 'plane' (point its centre, direction its outward
-//   normal), 'cylinder' (point on and direction along its axis, which it spans from..to) or 'other'.
+//   normal), 'cylinder' (point on and direction along its axis, which it spans from..to; sweep is how far it goes
+//   round in radians and hole whether it is the inside wall of a hole) or 'other'.
 
 export const pickSteps = ['face', 'centre', 'direction']
 export const blankFit = { part: null, turn: 0, flip: false, gap: 0 }
@@ -44,9 +46,13 @@ export const faceOf = (faces, triangle) => faces.find(({ start, count }) => tria
 
 // Which face a click means. hit is the face under the pointer (null for none) and ray the click's line
 // { origin, direction }. A click into the opening of a hole counts as the hole, so its wall need not be
-// in view. Returns { face } or { error }.
+// in view. Returns { face } or { error }. Step 'holes' picks a hole to check and returns it as hole too.
 export function pickTarget(step, { faces, hit, ray }, frame) {
   if (step === 'face') return hit?.type === 'plane' ? { face: hit } : { error: 'Click a flat face to mount on.' }
+  if (step === 'holes') {
+    const { hole, error } = pickHole({ faces, hit, ray }, frame)
+    return hole ? { hole, face: hole.faces[0] } : { error }
+  }
   const centring = step === 'centre'
   const usable = (face) => face.type === 'cylinder' && parallel(face.direction, frame.z) &&
     (centring || axisPoint(face, frame).distanceTo(vec(frame.origin)) > 0.01)
@@ -107,6 +113,8 @@ export function checkFlange(value, hasPart) {
   if (!fit || (fit.part !== null && !hasPart(fit.part)) || typeof fit.flip !== 'boolean') fail()
   if (!Number.isFinite(fit.turn) || Math.abs(fit.turn) > 360 || !Number.isFinite(fit.gap) || Math.abs(fit.gap) > gapLimit) fail()
   return {
+    // Projects saved before the hole check have no holes.
+    holes: checkHoles(value.holes ?? blankHoles),
     frame: { origin: frame.origin, z: frame.z, x: frame.x, centre: frame.centre, direction: frame.direction },
     fit: { part: fit.part, turn: fit.turn, flip: fit.flip, gap: fit.gap },
   }

@@ -512,3 +512,12 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 .flange-field { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12.5px; color: #c0cbe5; }
 .flange-field select { min-width: 0; max-width: 60%; padding: 6px 8px; border: 1px solid #3c4659; border-radius: 6px; background: #1c2331; color: #dbe3f4; }
 .flange-steps button[aria-pressed='true'] { border-color: #8d9ff0; background: #2a3252; }
+
+.hole-actions { display: flex; justify-content: space-between; }
+.hole-result { margin: 0; font-size: 12.5px; }
+.hole-result.ok { color: #6fd695; }
+.hole-result.off { color: #ff7b72; }
+.hole-table { overflow-x: auto; }
+.hole-table table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.hole-table th { color: #9aa6bf; font-weight: 400; }
+.hole-table th, .hole-table td { padding: 4px 6px 4px 0; text-align: left; white-space: nowrap; }
