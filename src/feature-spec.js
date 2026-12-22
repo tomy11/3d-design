@@ -17,6 +17,10 @@
 //             through. at is [x, y] on top and bottom, [x, z] on front and back, [y, z] on left and right.
 //             pattern is
 //             { kind: 'single' } | { kind: 'circle', count, diameter } | { kind: 'grid', count: [nx, ny], spacing: [dx, dy] }
+//             head is optional: a wider opening for the bolt head, measured from where the hole enters the
+//             part, which on a stepped part is not always its outermost face:
+//             { type: 'counterbore', diameter, depth } | { type: 'countersink', diameter, angle } with angle
+//             the full angle of the cone in degrees and diameter its width at the surface
 // An edge step rounds or bevels edges of the part so far:
 //   edge      { kind: 'fillet' | 'chamfer', distance, edges }  distance is the fillet radius or the
 //             chamfer size; edges picks 'all', 'top' or 'bottom' (in the highest or lowest XY plane)
@@ -43,6 +47,9 @@ export const holeFaces = {
   left: { label: 'Left (−X)', axis: 0, side: -1, plane: [1, 2] },
   right: { label: 'Right (+X)', axis: 0, side: 1, plane: [1, 2] },
 }
+// The kinds of hole; plain has no head.
+export const holeHeads = { plain: 'Plain', counterbore: 'Counterbore', countersink: 'Countersink' }
+const countersinkAngles = [30, 150]
 // Densities in g/cm³.
 export const materials = {
   aluminium: { label: 'Aluminium 6061', density: 2.7 },
@@ -109,6 +116,30 @@ export function holeCentres({ at, pattern }) {
   return [[x, y]]
 }
 
+// How far a hole's head goes in from the surface, in mm.
+export function headDepth({ diameter, head }) {
+  return head.type === 'counterbore' ? head.depth : (head.diameter - diameter) / 2 / Math.tan(head.angle * Math.PI / 360)
+}
+
+// A head for a hole, about the size a socket or flat head screw of that diameter needs.
+export function newHead(type, diameter) {
+  if (type === 'plain') return undefined
+  const hole = Number.isFinite(diameter) ? diameter : 6
+  const round = (value) => Math.max(0.1, Math.round(value * 10) / 10)
+  return type === 'counterbore' ? { type, diameter: round(hole * 1.7), depth: round(hole) } : { type, diameter: round(hole * 2), angle: 90 }
+}
+
+function headProblem(step) {
+  const { head } = step
+  if (!['counterbore', 'countersink'].includes(head?.type)) return 'head type must be counterbore or countersink; leave head out for a plain hole.'
+  const name = 'the ' + head.type
+  if (!size(head.diameter) || head.diameter <= step.diameter) return name + ' diameter must be larger than the hole, up to 2000 mm.'
+  if (head.type === 'counterbore') {
+    if (!size(head.depth)) return name + ' depth must be between 0.1 and 2000 mm.'
+  } else if (!finite(head.angle) || head.angle < countersinkAngles[0] || head.angle > countersinkAngles[1]) return name + ' angle must be between ' + countersinkAngles.join(' and ') + ' degrees.'
+  return step.depth !== null && headDepth(step) >= step.depth ? name + ' must be shallower than the hole.' : null
+}
+
 // Why one step is not valid, or null. index is its place in the list; earlier are the steps before it.
 function stepProblem(step, index, earlier = []) {
   if (!step || typeof step !== 'object' || !/^s\d{1,6}$/.test(step.id ?? '')) return 'needs an id such as s1.'
@@ -152,7 +183,7 @@ function stepProblem(step, index, earlier = []) {
       if (!vector(pattern.count, 2, (n) => count(n, 50)) || !vector(pattern.spacing, 2, (d) => finite(d) && d >= 0 && d <= featureLimits.size[1])) return 'a grid pattern needs [columns, rows] and [x, y] spacing.'
       if (pattern.count[0] * pattern.count[1] > featureLimits.holes) return 'a pattern can have at most ' + featureLimits.holes + ' holes.'
     } else if (pattern?.kind !== 'single') return 'pattern kind must be single, circle or grid.'
-    return null
+    return step.head === undefined ? null : headProblem(step)
   }
   const op = step.op
   if (index === 0 ? op !== 'new' : !['fuse', 'cut', 'intersect'].includes(op)) {
@@ -213,7 +244,9 @@ export function describeStep(step) {
   if (step.type === 'mirror') return (step.source === 'part' ? 'whole part' : step.source) + ' across ' + step.plane + (step.offset ? ' at ' + mm(step.offset) : '')
   if (step.type === 'edge') return (step.kind === 'fillet' ? 'R' + mm(step.distance) + ' round' : mm(step.distance) + ' mm chamfer') + ', ' + edgeSelections[step.edges].toLowerCase()
   const holes = holeCentres(step).length
-  return (holes > 1 ? holes + ' × ' : '') + 'Ø' + mm(step.diameter) + ' ' + (step.depth === null ? 'through' : mm(step.depth) + ' deep') + (step.face && step.face !== 'top' ? ' from ' + step.face : '')
+  const { head } = step
+  return (holes > 1 ? holes + ' × ' : '') + 'Ø' + mm(step.diameter) + ' ' + (step.depth === null ? 'through' : mm(step.depth) + ' deep') + (step.face && step.face !== 'top' ? ' from ' + step.face : '') +
+    (head ? ', ' + head.type + ' Ø' + mm(head.diameter) + ' × ' + (head.type === 'counterbore' ? mm(head.depth) + ' deep' : mm(head.angle) + '°') : '')
 }
 
 // Mass and the rest of a built part's properties. stats: { volume (mm³), area (mm²), size (mm) }.

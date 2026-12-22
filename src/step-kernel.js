@@ -54,7 +54,8 @@ export function readFaces(solid, { vertices, triangles, faceGroups }) {
       known.set(face.hashCode, { type: 'plane', point: centre.toTuple(), direction: normal.toTuple() })
       centre.delete()
       normal.delete()
-    } else if (type === 'CYLINDRE') {
+    } else if (type === 'CONE') known.set(face.hashCode, { type: 'cone' })
+    else if (type === 'CYLINDRE') {
       const surface = new oc.BRepAdaptor_Surface(face.wrapped, true)
       const cylinder = surface.Cylinder()
       const axis = cylinder.Axis()
@@ -64,7 +65,7 @@ export function readFaces(solid, { vertices, triangles, faceGroups }) {
     }
     face.delete()
   }
-  return faceGroups.map(({ start, count, faceId }) => {
+  const read = faceGroups.map(({ start, count, faceId }) => {
     const face = known.get(faceId) ?? { type: 'other' }
     if (face.type !== 'cylinder') return { start, count, ...face }
     // How far the wall reaches along its axis.
@@ -85,5 +86,29 @@ export function readFaces(solid, { vertices, triangles, faceGroups }) {
       inward -= (u[1] * v[2] - u[2] * v[1]) * out[0] + (u[2] * v[0] - u[0] * v[2]) * out[1] + (u[0] * v[1] - u[1] * v[0]) * out[2]
     }
     return { start, count, ...face, from, to, hole: inward > 0 }
+  })
+  // The kernel build does not expose cones, so one is known by the hole it widens or ends: its points lie
+  // on a straight taper round that hole's axis, with an edge as wide as the hole.
+  const bores = read.filter(({ hole }) => hole)
+  return read.map((face) => {
+    if (face.type !== 'cone') return face
+    const corners = Array.from(triangles.slice(face.start, face.start + face.count), (index) => vertices.slice(index * 3, index * 3 + 3))
+    for (const { point, direction, radius } of bores) {
+      let [first, last] = [null, null]
+      const places = []
+      for (const corner of corners) {
+        const away = corner.map((value, axis) => value - point[axis])
+        const along = away.reduce((sum, value, axis) => sum + value * direction[axis], 0)
+        const place = [along, Math.hypot(...away.map((value, axis) => value - along * direction[axis]))]
+        if (!first || along < first[0]) first = place
+        if (!last || along > last[0]) last = place
+        places.push(place)
+      }
+      if (last[0] - first[0] < 1e-6 || ![first, last].some(([, edge]) => Math.abs(edge - radius) < 0.01)) continue
+      const slope = (last[1] - first[1]) / (last[0] - first[0])
+      if (!places.every(([along, edge]) => Math.abs(first[1] + slope * (along - first[0]) - edge) < 0.01)) continue
+      return { ...face, point, direction, from: first[0], to: last[0], hole: true }
+    }
+    return { start: face.start, count: face.count, type: 'other' }
   })
 }

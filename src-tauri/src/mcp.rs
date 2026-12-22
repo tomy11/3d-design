@@ -554,7 +554,8 @@ fn part_steps_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
                 "edges": { "enum": ["all", "top", "bottom", "vertical"], "description": "edge: which edges of the part so far; top and bottom are in its highest and lowest XY plane, vertical are parallel to Z." },
                 "depth": { "type": ["number", "null"], "description": "hole depth from its face of the part so far; null cuts through." },
                 "face": { "enum": ["top", "bottom", "front", "back", "left", "right"], "description": "hole: the face it starts from. top (default) cuts along -Z, bottom +Z, front (the -Y side) +Y, back -Y, left (the -X side) +X, right -X. at is [x, y] on top and bottom, [x, z] on front and back, [y, z] on left and right." },
-                "pattern": { "type": "object", "description": "hole: {kind: single}, {kind: circle, count, diameter} or {kind: grid, count: [nx, ny], spacing: [dx, dy]}." }
+                "pattern": { "type": "object", "description": "hole: {kind: single}, {kind: circle, count, diameter} or {kind: grid, count: [nx, ny], spacing: [dx, dy]}." },
+                "head": { "type": "object", "description": "hole, optional: a wider opening for the bolt head, {type: counterbore, diameter, depth} or {type: countersink, diameter, angle}. diameter is across the opening and larger than the hole, depth is in mm and angle is the full cone angle in degrees, 30 to 150. It starts where the hole enters the part, not at the bounding box face. Leave out for a plain hole." }
             }
         }
     })

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowDown, ArrowUp, Box, Copy, Cylinder, Download, FlipHorizontal2, Layers, PenLine, Plus, RotateCcw, Square, Squircle, Trash2, CircleDot } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { bodyTypes, defaultMaterial, describeStep, holeFaces, edgeSelections, featureLabels, holeCentres, materials, modifierTypes, newFeatureStep, nextFeatureId, partProperties, sketchPlanes, validateFeatures } from './feature-spec'
+import { bodyTypes, defaultMaterial, describeStep, holeFaces, edgeSelections, featureLabels, holeCentres, holeHeads, materials, modifierTypes, newFeatureStep, newHead, nextFeatureId, partProperties, sketchPlanes, validateFeatures } from './feature-spec'
 
 const addable = [
   { type: 'box', icon: Box },
@@ -187,7 +187,20 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
           </span>
         </label>
         {choice('From face', ['face'], Object.fromEntries(Object.entries(holeFaces).map(([id, { label }]) => [id, label])))}
-        <span />
+        <label><span>Hole type</span>
+          <select value={draft.head?.type ?? 'plain'} disabled={disabled} onChange={(event) => {
+            const { head: _old, ...rest } = draft
+            const head = newHead(event.target.value, draft.diameter)
+            setTexts(Object.fromEntries(Object.entries(texts).filter(([key]) => !key.startsWith('head.'))))
+            setDraft(head ? { ...rest, head } : rest)
+          }}>
+            {Object.entries(holeHeads).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+          </select>
+        </label>
+        {draft.head && <>
+          {number(holeHeads[draft.head.type] + ' diameter', ['head', 'diameter'], { min: 0.1, hint: 'Across the opening at the surface, in mm.' })}
+          {draft.head.type === 'counterbore' ? number('Counterbore depth', ['head', 'depth'], { min: 0.1 }) : number('Countersink angle', ['head', 'angle'], { min: 30, hint: 'The full angle of the cone: 90° for metric flat head screws, 82° for inch.' })}
+        </>}
         {number('Centre ' + 'XYZ'[holeFaces[draft.face ?? 'top'].plane[0]], ['at', 0])}
         {number('Centre ' + 'XYZ'[holeFaces[draft.face ?? 'top'].plane[1]], ['at', 1])}
         <label><span>Pattern</span>
@@ -290,7 +303,7 @@ export function FeaturePanel({ spec, onChange, onExport, building, exporting, er
           <div className="cad-dimensions">{fields()}</div>
           {step.type === 'pattern' && <p className="mode-copy">Copies the chosen body and adds or cuts each copy the way that body does.</p>}
           {step.type === 'edge' && <p className="mode-copy">Top and bottom edges lie in the highest and lowest flat faces of the part so far.</p>}
-          {step.type === 'hole' && <p className="mode-copy">Cuts {holeCentres(step).length === 1 ? 'one hole' : holeCentres(step).length + ' holes'} into the part so far from its {(step.face ?? 'top')} face; depth counts from that face.</p>}
+          {step.type === 'hole' && <p className="mode-copy">Cuts {holeCentres(step).length === 1 ? 'one hole' : holeCentres(step).length + ' holes'} into the part so far from its {(step.face ?? 'top')} face; depth counts from that face.{step.head ? ' The ' + step.head.type + ' starts where each hole enters the part.' : ''}</p>}
           {(draftProblem || error) && <p className="cad-error" role="alert">{draftProblem?.message ?? error}</p>}
           <div className="cad-buttons">
             <Button type="submit" disabled={!changed || Boolean(draftProblem) || disabled}>{building ? 'Building…' : 'Apply step'}</Button>

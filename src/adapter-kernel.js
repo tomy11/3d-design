@@ -1,11 +1,12 @@
-import { draw, drawCircle, drawRectangle, makeBox, makeCylinder, measureArea, measureVolume, setOC } from 'replicad'
+import { drawCircle, drawRectangle, makeBox, makeCylinder, measureArea, measureVolume, setOC } from 'replicad'
 import initCascade from 'replicad-opencascadejs'
 import cascadeWasm from 'replicad-opencascadejs/wasm?url'
 import { validateAdapter } from './adapter-spec'
 import { unpackStep } from './step-file'
 import { readFaces, readStep } from './step-kernel'
 import { clipToAxis, validateTrace } from './trace-spec'
-import { featureLabels, holeCuts, patternCopies, validateFeatures } from './feature-spec'
+import { featureLabels, patternCopies, validateFeatures } from './feature-spec'
+import { combine, cutHoles, outline } from './hole-kernel'
 
 let startup
 function init() {
@@ -55,12 +56,6 @@ async function output(action, solid, tolerance = 0.035) {
   }
 }
 
-function outline(points) {
-  const pen = draw(points[0])
-  for (const point of points.slice(1)) pen.lineTo(point)
-  return pen.close()
-}
-
 // A loop is { points } or a true circle { circle: [cx, cy, r] }.
 function drawLoop(loop) {
   return loop.circle ? drawCircle(loop.circle[2]).translate(loop.circle[0], loop.circle[1]) : outline(loop.points)
@@ -73,18 +68,6 @@ function polygonOf(loop) {
     const angle = index / 96 * Math.PI * 2
     return [cx + r * Math.cos(angle), cy + r * Math.sin(angle)]
   })
-}
-
-// Replaces solid with solid <op> tool and frees both inputs.
-function combine(solid, tool, op) {
-  if (!solid) return tool
-  try {
-    const next = solid[op](tool)
-    solid.delete()
-    return next
-  } finally {
-    tool.delete()
-  }
 }
 
 // Each region is extruded from z0 for depth, with its holes cut clean through.
@@ -216,13 +199,6 @@ function featureBody(step) {
   // The sketch is centred on at; it is pushed along +Z, +Y or +X (the other way when negative).
   const along = sketchNormals[plane].map((value) => value * Math.sign(distance))
   return sketch.sketchOnPlane(plane, [x, y, z]).extrude(Math.abs(distance), { extrusionDirection: along })
-}
-
-// Holes cut into the part so far from the chosen face of its bounding box (see holeCuts).
-function cutHoles(solid, step) {
-  const { length, cuts } = holeCuts(step, solid.boundingBox.bounds)
-  for (const { base, direction } of cuts) solid = combine(solid, makeCylinder(step.diameter / 2, length, base, direction), 'cut')
-  return solid
 }
 
 // Rounds or bevels the chosen edges. The kernel refuses sizes that do not fit, which is reported as such.

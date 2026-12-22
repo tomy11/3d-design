@@ -33,7 +33,7 @@ export function holesOf(faces) {
     if (face.type !== 'cylinder' || !face.hole) continue
     const [point, direction] = [vec(face.point), vec(face.direction)]
     let group = groups.find((item) => item.direction.clone().cross(direction).length() < 1e-4 && offAxis(point, item.point, item.direction) < same)
-    if (!group) groups.push(group = { point, direction, walls: [], faces: [] })
+    if (!group) groups.push(group = { point, direction, walls: [], ends: [], faces: [] })
     const shift = point.clone().sub(group.point).dot(group.direction)
     const ends = [face.from, face.to].map((value) => shift + value * Math.sign(direction.dot(group.direction)))
     let wall = group.walls.find(({ radius }) => Math.abs(radius - face.radius) < same)
@@ -43,13 +43,23 @@ export function holesOf(faces) {
     wall.to = Math.max(wall.to, ...ends)
     group.faces.push(face)
   }
-  return groups.flatMap(({ point, direction, walls, faces: own }) => {
+  // A countersink or drill point carries its hole on, but does not say how wide it is.
+  for (const face of faces) {
+    if (face.type !== 'cone') continue
+    const [point, direction] = [vec(face.point), vec(face.direction)]
+    const group = groups.find((item) => item.direction.clone().cross(direction).length() < 1e-4 && offAxis(point, item.point, item.direction) < same)
+    if (!group) continue
+    const shift = point.clone().sub(group.point).dot(group.direction)
+    group.ends.push(...[face.from, face.to].map((value) => shift + value * Math.sign(direction.dot(group.direction))))
+    group.faces.push(face)
+  }
+  return groups.flatMap(({ point, direction, walls, ends, faces: own }) => {
     const round = walls.filter(({ sweep }) => sweep > Math.PI * 2 - 0.01)
     if (!round.length) return []
     const radii = round.map(({ radius }) => radius)
     return [{
       point: point.toArray(), direction: direction.toArray(), radius: Math.min(...radii), widest: Math.max(...radii),
-      from: Math.min(...round.map(({ from }) => from)), to: Math.max(...round.map(({ to }) => to)), faces: own,
+      from: Math.min(...ends, ...round.map(({ from }) => from)), to: Math.max(...ends, ...round.map(({ to }) => to)), faces: own,
     }]
   })
 }
